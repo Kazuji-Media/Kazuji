@@ -1,5 +1,6 @@
 package io.github.kazuji.core.parser
 
+import io.github.kazuji.BuildConfig
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,11 +19,17 @@ class MangaLinkResolverTest {
 
 	@Test
 	fun acceptsHttpsMangaPath() {
-		assertTrue(isMangaAppLinkEndpoint("https", "kazuji-reader.github.io", listOf("manga")))
+		val pathSegments = BuildConfig.MANGA_WEB_PATH.split('/').filter(String::isNotEmpty)
+		assertTrue(isMangaAppLinkEndpoint("https", BuildConfig.MANGA_WEB_HOST, pathSegments))
 	}
 
 	@Test
 	fun rejectsOtherEndpoint() {
-		assertFalse(isMangaAppLinkEndpoint("https", "kazuji-reader.github.io", listOf("other")))
+		assertFalse(isMangaAppLinkEndpoint("https", BuildConfig.MANGA_WEB_HOST, listOf("other")))
+	}
+
+	@Test
+	fun rejectsUnconfiguredWebsiteHost() {
+		assertFalse(isMangaAppLinkEndpoint("https", "old.example.com", listOf("manga")))
 	}
 }

@@ -3,6 +3,7 @@ package io.github.kazuji.core.parser
 import android.net.Uri
 import coil3.request.CachePolicy
 import dagger.Reusable
+import io.github.kazuji.BuildConfig
 import io.github.kazuji.core.model.MangaSource
 import io.github.kazuji.core.model.UnknownMangaSource
 import io.github.kazuji.core.model.isNsfw
@@ -20,13 +21,18 @@ import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
 
 private val APP_DEEP_LINK_SCHEMES = setOf("kazuji", "futon", "kotatsu")
-private val APP_DEEP_LINK_HOSTS = setOf("kazuji-reader.github.io", "futonapp.pages.dev")
+private val APP_DEEP_LINK_HOSTS = setOf(BuildConfig.MANGA_WEB_HOST, "futonapp.pages.dev")
+private val APP_DEEP_LINK_PATH = BuildConfig.MANGA_WEB_PATH
+	.split('/')
+	.filter(String::isNotEmpty)
 
 internal fun isMangaAppLinkEndpoint(scheme: String?, host: String?, pathSegments: List<String>): Boolean =
 	if (APP_DEEP_LINK_SCHEMES.any { scheme.equals(it, ignoreCase = true) }) {
 		host.equals("manga", ignoreCase = true)
+	} else if (host.equals(BuildConfig.MANGA_WEB_HOST, ignoreCase = true)) {
+		pathSegments == APP_DEEP_LINK_PATH
 	} else {
-		pathSegments.singleOrNull() == "manga"
+		host.equals("futonapp.pages.dev", ignoreCase = true) && pathSegments == listOf("manga")
 	}
 
 @Reusable

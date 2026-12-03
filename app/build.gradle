@@ -1,4 +1,5 @@
 import java.time.LocalDateTime
+import java.net.URI
 
 plugins {
 	id 'com.android.application'
@@ -12,6 +13,14 @@ plugins {
 	// id 'dev.reformator.stacktracedecoroutinator'
     id 'io.sentry.android.gradle' version '6.1.0'
     alias(libs.plugins.compose.compiler)
+}
+
+// Override with -PmangaWebUrl=https://your-domain.example/manga when the website moves.
+def mangaWebUrl = providers.gradleProperty('mangaWebUrl')
+	.getOrElse('https://kazuji-reader.github.io/manga')
+def mangaWebUri = new URI(mangaWebUrl)
+if (mangaWebUri.scheme != 'https' || !mangaWebUri.host || !mangaWebUri.path) {
+	throw new GradleException('mangaWebUrl must be an HTTPS URL with a host and path')
 }
 
 android {
@@ -32,6 +41,13 @@ android {
         versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 90806
         versionName project.hasProperty('versionName') ? project.property('versionName') : '9.8.6'
         generatedDensities = []
+		buildConfigField 'String', 'MANGA_WEB_URL', groovy.json.JsonOutput.toJson(mangaWebUrl)
+		buildConfigField 'String', 'MANGA_WEB_HOST', groovy.json.JsonOutput.toJson(mangaWebUri.host)
+		buildConfigField 'String', 'MANGA_WEB_PATH', groovy.json.JsonOutput.toJson(mangaWebUri.path)
+		manifestPlaceholders = [
+			mangaWebHost: mangaWebUri.host,
+			mangaWebPath: mangaWebUri.path,
+		]
 		testInstrumentationRunner 'io.github.kazuji.HiltTestRunner'
 		ksp {
 			arg('room.generateKotlin', 'true')
