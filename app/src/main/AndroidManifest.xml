@@ -90,51 +90,36 @@
 				<category android:name="android.intent.category.DEFAULT" />
 				<category android:name="android.intent.category.BROWSABLE" />
 
-				<data
-					android:scheme="https"
-					android:host="kazuji-reader.github.io"
-					android:pathPrefix="/manga" />
+				<data android:scheme="https" />
+				<data android:scheme="http" />
+				<data android:host="${mangaShareHost}" />
+				<data android:path="${mangaSharePath}" />
+				<data android:path="${mangaSharePath}/" />
 			</intent-filter>
-			<intent-filter android:autoVerify="true">
+			<!-- Keep old shares readable without claiming verification for previous hosts. -->
+			<intent-filter>
 				<action android:name="android.intent.action.VIEW" />
 
 				<category android:name="android.intent.category.DEFAULT" />
 				<category android:name="android.intent.category.BROWSABLE" />
 
-				<data
-					android:scheme="https"
-					android:host="futon.app"
-					android:pathPrefix="/manga" />
-				<data
-					android:scheme="http"
-					android:host="futon.app"
-					android:pathPrefix="/manga" />
+				<data android:scheme="https" />
+				<data android:host="kazuji-reader.github.io" />
+				<data android:path="/manga" />
+				<data android:path="/manga/" />
 			</intent-filter>
-			<intent-filter android:autoVerify="true">
+			<intent-filter>
 				<action android:name="android.intent.action.VIEW" />
 
 				<category android:name="android.intent.category.DEFAULT" />
 				<category android:name="android.intent.category.BROWSABLE" />
 
-				<data
-					android:scheme="https"
-					android:host="futonapp.pages.dev"
-					android:pathPrefix="/manga" />
-				<data
-					android:scheme="http"
-					android:host="futonapp.pages.dev"
-					android:pathPrefix="/manga" />
-			</intent-filter>
-			<intent-filter android:autoVerify="true">
-				<action android:name="android.intent.action.VIEW" />
-
-				<category android:name="android.intent.category.DEFAULT" />
-				<category android:name="android.intent.category.BROWSABLE" />
-
-				<data
-					android:scheme="https"
-					android:host="kazuji-reader.github.io"
-					android:pathPrefix="/manga" />
+				<data android:scheme="https" />
+				<data android:scheme="http" />
+				<data android:host="futon.app" />
+				<data android:host="futonapp.pages.dev" />
+				<data android:path="/manga" />
+				<data android:path="/manga/" />
 			</intent-filter>
 			<intent-filter>
 				<action android:name="android.intent.action.VIEW" />

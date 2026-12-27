@@ -3,6 +3,7 @@ package io.github.kazuji.core.parser
 import android.net.Uri
 import coil3.request.CachePolicy
 import dagger.Reusable
+import io.github.kazuji.BuildConfig
 import io.github.kazuji.core.model.MangaSource
 import io.github.kazuji.core.model.UnknownMangaSource
 import io.github.kazuji.core.model.isNsfw
@@ -13,20 +14,23 @@ import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaListFilter
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.almostEquals
-
 import org.koitharu.kotatsu.parsers.util.ifNullOrEmpty
 import org.koitharu.kotatsu.parsers.util.levenshteinDistance
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import javax.inject.Inject
 
 private val APP_DEEP_LINK_SCHEMES = setOf("kazuji", "futon", "kotatsu")
-private val APP_DEEP_LINK_HOSTS = setOf("kazuji-reader.github.io", "futonapp.pages.dev")
+private val LEGACY_APP_DEEP_LINK_HOSTS = setOf("kazuji-reader.github.io", "futon.app", "futonapp.pages.dev")
+private val APP_DEEP_LINK_HOSTS = LEGACY_APP_DEEP_LINK_HOSTS + BuildConfig.MANGA_SHARE_HOST
+private val MANGA_SHARE_PATH_SEGMENTS = BuildConfig.MANGA_SHARE_PAGE_PATH.trim('/').split('/')
 
 internal fun isMangaAppLinkEndpoint(scheme: String?, host: String?, pathSegments: List<String>): Boolean =
-	if (APP_DEEP_LINK_SCHEMES.any { scheme.equals(it, ignoreCase = true) }) {
-		host.equals("manga", ignoreCase = true)
-	} else {
-		pathSegments.singleOrNull() == "manga"
+	when {
+		APP_DEEP_LINK_SCHEMES.any { scheme.equals(it, ignoreCase = true) } -> host.equals("manga", ignoreCase = true)
+		!scheme.equals("https", ignoreCase = true) && !scheme.equals("http", ignoreCase = true) -> false
+		host.equals(BuildConfig.MANGA_SHARE_HOST, ignoreCase = true) -> pathSegments == MANGA_SHARE_PATH_SEGMENTS
+		else -> pathSegments.singleOrNull() == "manga" &&
+			LEGACY_APP_DEEP_LINK_HOSTS.any { host.equals(it, ignoreCase = true) }
 	}
 
 @Reusable
