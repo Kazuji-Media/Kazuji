@@ -133,12 +133,15 @@ fun Manga.getPreferredBranch(history: MangaHistory?): String? {
  * same link. Returns null rather than a guess when that is ambiguous.
  */
 fun List<MangaChapter>.findSameChapter(previous: MangaChapter): MangaChapter? {
-	firstOrNull { it.url == previous.url && it.branch == previous.branch }?.let { return it }
+	val url = previous.url.takeIf { it.isNotBlank() }
+	if (url != null) {
+		singleOrNull { it.url == url && it.branch == previous.branch }?.let { return it }
+	}
 	singleOrNull {
 		it.branch == previous.branch && it.volume == previous.volume && it.number == previous.number &&
-			(previous.number > 0f || it.title == previous.title) // 0 often means "no number"
+			(previous.number > 0f || (!previous.title.isNullOrBlank() && it.title == previous.title))
 	}?.let { return it }
-	return singleOrNull { it.url == previous.url }
+	return if (url != null) singleOrNull { it.url == url } else null
 }
 
 val Manga.isLocal: Boolean

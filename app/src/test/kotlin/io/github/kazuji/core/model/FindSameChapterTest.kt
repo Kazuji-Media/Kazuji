@@ -42,6 +42,20 @@ class FindSameChapterTest {
 		assertEquals(10L, list.findSameChapter(previous)?.id)
 	}
 
+	@Test
+	fun `repeated links require a matching chapter number`() {
+		val previous = chapter(1, "same", 2f, "pt")
+		val list = listOf(chapter(10, "same", 1f, "pt"), chapter(11, "same", 2f, "pt"))
+		assertEquals(11L, list.findSameChapter(previous)?.id)
+		assertNull(list.findSameChapter(previous.copy(number = 3f)))
+	}
+
+	@Test
+	fun `no link title or number is not an identity`() {
+		val previous = chapter(1, "", 0f, null)
+		assertNull(listOf(chapter(10, "", 0f, null)).findSameChapter(previous))
+	}
+
 	private fun chapter(id: Long, url: String, number: Float, branch: String?, title: String? = null) = MangaChapter(
 		id = id, title = title, number = number, volume = 0, url = url, uploadDate = 0L,
 		scanlator = null, branch = branch, source = TestMangaSource,

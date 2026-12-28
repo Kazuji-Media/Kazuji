@@ -1,6 +1,7 @@
 package io.github.kazuji.reader.domain
 
 import io.github.kazuji.core.model.MangaHistory
+import io.github.kazuji.core.model.TestMangaSource
 import io.github.kazuji.core.prefs.ChapterCompletionMode
 import io.github.kazuji.reader.ui.ReaderState
 import kotlinx.coroutines.CancellationException
@@ -10,6 +11,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.koitharu.kotatsu.parsers.model.MangaChapter
 import java.time.Instant
 
 class SmartResumeResolverTest {
@@ -99,6 +101,27 @@ class SmartResumeResolverTest {
     }
 
     @Test
+    fun `a chapter with a new id still advances`() = runTest {
+        // The source renumbered every chapter id: chapter 29 is now 129, the new chapter 130
+        val renumbered = (101L..130L).toList()
+        assertEquals(
+            ReaderState(130, 0, 0),
+            resolver().resolve(renumbered, 15, true, chapterId = 129) { true },
+        )
+    }
+
+    @Test
+    fun `the opened chapter is found again under a new id`() {
+        val original = chapter(29, url = "/c/29")
+        val renumbered = listOf(chapter(128, url = "/c/28"), chapter(129, url = "/c/29"), chapter(130, url = "/c/30"))
+        assertEquals(129L, renumbered.findResumeChapter(original)?.id)
+        assertEquals(29L, listOf(original, chapter(30, url = "/c/30")).findResumeChapter(original)?.id)
+        // Ambiguous: two chapters with the same number and a different link
+        val ambiguous = listOf(chapter(1, url = "/a", number = 29f), chapter(2, url = "/b", number = 29f))
+        assertNull(ambiguous.findResumeChapter(chapter(29, url = "/c/29", number = 29f)))
+    }
+
+    @Test
     fun `normal flow completion can release a deferred start`() = runTest {
         val resolver = resolver(wait = true)
         assertNull(resolver.resolve(ids(29), 15, false) { error("No successor") })
@@ -134,6 +157,11 @@ class SmartResumeResolverTest {
 
     private fun resolver(wait: Boolean = false) = SmartResumeResolver(
         ReaderState(history()), history(), percentage, wait,
+    )
+
+    private fun chapter(id: Long, url: String, number: Float = id.toFloat()) = MangaChapter(
+        id = id, title = "Chapter $id", number = number, volume = 0,
+        url = url, uploadDate = 0L, scanlator = null, branch = null, source = TestMangaSource,
     )
 
     private fun history(page: Int = 13, count: Int = 29) = MangaHistory(
