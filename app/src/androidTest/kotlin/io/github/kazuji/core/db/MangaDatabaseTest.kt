@@ -1,57 +1,80 @@
 package io.github.kazuji.core.db
 
-import androidx.room.testing.MigrationTestHelper
+import android.content.Context
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.kazuji.R
 import org.junit.Assert.assertEquals
-import org.junit.Rule
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class MangaDatabaseTest {
 
-	@get:Rule
-	val helper: MigrationTestHelper = MigrationTestHelper(
-		InstrumentationRegistry.getInstrumentation(),
-		MangaDatabase::class.java,
-	)
-
-	private val migrations = getDatabaseMigrations(InstrumentationRegistry.getInstrumentation().targetContext)
+	private val instrumentation = InstrumentationRegistry.getInstrumentation()
+	private val context = instrumentation.targetContext
+	private val migrations = getDatabaseMigrations(context)
 
 	@Test
 	fun versions() {
-		assertEquals(1, migrations.first().startVersion)
-		repeat(migrations.size) { i ->
-			assertEquals(i + 1, migrations[i].startVersion)
-			assertEquals(i + 2, migrations[i].endVersion)
-		}
-		assertEquals(DATABASE_VERSION, migrations.last().endVersion)
+		val steps = migrations.map { it.startVersion to it.endVersion }
+		val (upgrades, downgrades) = steps.partition { (from, to) -> from < to }
+		assertEquals((1 until DATABASE_VERSION).map { it to it + 1 }, upgrades.sortedBy { it.first })
+		assertEquals(listOf(24 to 23), downgrades)
 	}
 
 	@Test
 	fun migrateAll() {
-		helper.createDatabase(TEST_DB, 1).close()
-		for (migration in migrations) {
-			helper.runMigrationsAndValidate(
-				TEST_DB,
-				migration.endVersion,
-				true,
-				migration,
-			).close()
+		// Only the current Room schema is generated in a clean checkout. Start with the original
+		// SQLite tables and let Room select the upgrade path and validate the resulting schema.
+		val name = "migration-${UUID.randomUUID()}.db"
+		try {
+			val schema = instrumentation.context.assets.open("db/version-1.sql").bufferedReader().use { it.readText() }
+			context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+				schema.split(';').filter { it.isNotBlank() }.forEach { db.execSQL(it) }
+				db.version = 1
+			}
+			val room = Room.databaseBuilder(context, MangaDatabase::class.java, name)
+				.addMigrations(*migrations)
+				.build()
+			try {
+				val db = room.openHelper.writableDatabase
+				assertEquals(DATABASE_VERSION, db.version)
+				db.query(
+					"SELECT chapter_id, page, source, category_id FROM history " +
+						"JOIN manga USING (manga_id) JOIN favourites USING (manga_id) WHERE manga_id = 1",
+				).use { row ->
+					assertEquals(1, row.count)
+					assertTrue(row.moveToFirst())
+					assertEquals(29L, row.getLong(0))
+					assertEquals(13, row.getInt(1))
+					assertEquals("MANGADEX", row.getString(2))
+					assertEquals(2L, row.getLong(3))
+				}
+			} finally {
+				room.close()
+			}
+		} finally {
+			context.deleteDatabase(name)
 		}
 	}
 
 	@Test
 	fun prePopulate() {
-		val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
-		helper.createDatabase(TEST_DB, DATABASE_VERSION).use {
-			DatabasePrePopulateCallback(resources).onCreate(it)
+		val room = Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java)
+			.addCallback(DatabasePrePopulateCallback(context.resources))
+			.build()
+		try {
+			room.openHelper.writableDatabase.query("SELECT title FROM favourite_categories").use { rows ->
+				assertEquals(1, rows.count)
+				assertTrue(rows.moveToFirst())
+				assertEquals(context.getString(R.string.read_later), rows.getString(0))
+			}
+		} finally {
+			room.close()
 		}
-	}
-
-	private companion object {
-
-		const val TEST_DB = "test-db"
 	}
 }
