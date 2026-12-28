@@ -4,58 +4,60 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing unpublished version tag to retry from main
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write
 
 jobs:
   check_version:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+      version_code: ${{ steps.tag.outputs.version_code }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
 
-      - name: Get version from tag
+      - name: Check tag and release source
         id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=${GITHUB_REF#refs/tags/}
-          VERSION=${TAG#v}
-          echo "Tag version: $VERSION"
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::Invalid version tag"; exit 1; }
+          commit=$(git rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            # Retry a failed publish after a workflow fix without moving the original tag.
+            commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+            git merge-base --is-ancestor "$commit" HEAD
+            git diff --quiet "$commit" HEAD -- . ':(exclude).github/workflows/**' || {
+              echo "::error::Source files changed since the tag. Create a new version instead."
+              exit 1
+            }
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
+            [[ "$status" == 404 ]] || { echo "::error::Expected an unpublished tag, got HTTP $status"; exit 1; }
+          fi
+          VERSION=${RELEASE_TAG#v}
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
           PATCH=${PATCH:-0}
-          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "version_code=$VERSION_CODE" >> $GITHUB_OUTPUT
-
-      - name: Read AndroidManifest versions
-        run: |
-          MANIFEST=app/src/main/AndroidManifest.xml
-          if [ ! -f "$MANIFEST" ]; then echo "Missing $MANIFEST" && exit 1; fi
-          MAN_VER=$(grep -oP 'android:versionName="\K[^"]+' "$MANIFEST" | head -n1)
-          MAN_CODE=$(grep -oP 'android:versionCode="\K[^\"]+' "$MANIFEST" | head -n1)
-          echo "manifest_version=$MAN_VER" >> $GITHUB_OUTPUT
-          echo "manifest_version_code=$MAN_CODE" >> $GITHUB_OUTPUT
-          echo "AndroidManifest: $MAN_VER ($MAN_CODE)"
-
-      - name: Read build.gradle defaults
-        run: |
-          FILE=app/build.gradle
-          if [ ! -f "$FILE" ]; then echo "Missing $FILE" && exit 1; fi
-          GRADLE_VER=$(grep -oP "versionName project.hasProperty\\('versionName'\\) \\? project.property\\('versionName'\\) : '\\K[^']+" "$FILE" | head -n1 || true)
-          GRADLE_CODE=$(grep -oP "versionCode project.hasProperty\\('versionCode'\\) \\? project.property\\('versionCode'\\).toInteger\\(\\) : \\K[0-9]+" "$FILE" | head -n1 || true)
-          echo "gradle_version=$GRADLE_VER" >> $GITHUB_OUTPUT
-          echo "gradle_version_code=$GRADLE_CODE" >> $GITHUB_OUTPUT
-          echo "build.gradle defaults: $GRADLE_VER ($GRADLE_CODE)"
-
-      - name: Compare tag with files
-        run: |
-          set -e
-          TAG=${GITHUB_REF#refs/tags/}
-          VERSION=${TAG#v}
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
-          PATCH=${PATCH:-0}
-          EXPECTED_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          EXPECTED_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
 
           MAN_VER=$(grep -oP 'android:versionName="\K[^"]+' app/src/main/AndroidManifest.xml | head -n1)
           MAN_CODE=$(grep -oP 'android:versionCode="\K[^\"]+' app/src/main/AndroidManifest.xml | head -n1)
@@ -71,7 +73,9 @@ jobs:
           if [ "$GRADLE_VER" != "$VERSION" ]; then echo "ERROR: app/build.gradle default versionName ($GRADLE_VER) does not match tag ($VERSION)" && exit 1; fi
           if [ "$MAN_CODE" != "$EXPECTED_CODE" ]; then echo "ERROR: AndroidManifest versionCode ($MAN_CODE) does not match expected ($EXPECTED_CODE)" && exit 1; fi
           if [ "$GRADLE_CODE" != "$EXPECTED_CODE" ]; then echo "ERROR: app/build.gradle default versionCode ($GRADLE_CODE) does not match expected ($EXPECTED_CODE)" && exit 1; fi
-          echo "Version check passed."
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$EXPECTED_CODE" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check_version
@@ -83,11 +87,13 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_BUILD }}
         run: |
           if [ -z "$WEBHOOK" ]; then exit 0; fi
-          payload=$(jq -n --arg content "Build started for ${{ github.ref_name }}" '{content: $content}')
+          payload=$(jq -n --arg content "Build started for $RELEASE_TAG" '{content: $content}')
           curl -s -H "Content-Type: application/json" -d "$payload" "$WEBHOOK" || true
 
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check_version.outputs.commit }}
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -107,18 +113,6 @@ jobs:
           if [ -z "$WEBHOOK" ]; then exit 0; fi
           payload=$(jq -n --arg content "Environment setup complete (Java 17, Android SDK)" '{content: $content}')
           curl -s -H "Content-Type: application/json" -d "$payload" "$WEBHOOK" || true
-
-      - name: Get version from tag
-        id: version
-        run: |
-          TAG=${GITHUB_REF#refs/tags/}
-          VERSION=${TAG#v}
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          # Extract major.minor.patch and calculate version code
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION" 
-          PATCH=${PATCH:-0}
-          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
-          echo "version_code=$VERSION_CODE" >> $GITHUB_OUTPUT
 
       - name: Decode keystore
         run: |
@@ -142,15 +136,15 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           ./gradlew assembleRelease \
-            -PversionName=${{ steps.version.outputs.version }} \
-            -PversionCode=${{ steps.version.outputs.version_code }} \
+            -PversionName=${{ needs.check_version.outputs.version }} \
+            -PversionCode=${{ needs.check_version.outputs.version_code }} \
             --no-build-cache --no-configuration-cache
 
       - name: Verify stable APK before publishing
         shell: bash
         env:
-          EXPECTED_CODE: ${{ steps.version.outputs.version_code }}
-          EXPECTED_NAME: ${{ steps.version.outputs.version }}
+          EXPECTED_CODE: ${{ needs.check_version.outputs.version_code }}
+          EXPECTED_NAME: ${{ needs.check_version.outputs.version }}
         run: |
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
@@ -158,11 +152,14 @@ jobs:
           # The published APK must pass the same signer check as the installed application.
           validator=app/src/main/kotlin/io/github/kazuji/core/os/AppValidator.kt
           expected=$(sed -n 's/^[[:space:]]*private const val CERT_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' "$validator")
-          actual=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+          # Build Tools 36 prints "Signer #1", 37 prints "V2 Signer:". Check the full digest.
+          report=$("$tools/apksigner" verify --verbose --print-certs "$apk")
+          actual=$(awk '/certificate SHA-256 digest: / {print tolower($NF)}' <<< "$report" | sort -u)
+          if ! grep -qx 'Number of signers: 1' <<< "$report" || [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
             echo "::error::The APK is not signed with the Kazuji stable certificate."
             exit 1
           fi
+          echo "Verified Kazuji stable signer: $actual"
           package=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
           if [[ "$package" != *"name='io.github.kazuji'"* || "$package" != *"versionCode='$EXPECTED_CODE'"* || "$package" != *"versionName='$EXPECTED_NAME'"* ]]; then
             echo "::error::Unexpected application ID or version in $package"
@@ -182,8 +179,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: Kazuji ${{ steps.version.outputs.version }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Kazuji ${{ needs.check_version.outputs.version }}
           draft: false
           prerelease: false
           fail_on_unmatched_files: true
@@ -195,10 +192,10 @@ jobs:
       - name: Notify Discord - Release Published
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_BUILD }}
-          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ env.RELEASE_TAG }}
         run: |
           if [ -z "$WEBHOOK" ]; then exit 0; fi
-          payload=$(jq -n --arg content "Release published: ${{ github.ref_name }}\n$RELEASE_URL" '{content: $content}')
+          payload=$(jq -n --arg content "Release published: $RELEASE_TAG\n$RELEASE_URL" '{content: $content}')
           curl -s -H "Content-Type: application/json" -d "$payload" "$WEBHOOK" || true
 
       - name: Clean up keystore
@@ -211,5 +208,5 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_BUILD }}
         run: |
           if [ -z "$WEBHOOK" ]; then exit 0; fi
-          payload=$(jq -n --arg content "Build failed for ${{ github.ref_name }}\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" '{content: $content}')
+          payload=$(jq -n --arg content "Build failed for $RELEASE_TAG\nhttps://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" '{content: $content}')
           curl -s -H "Content-Type: application/json" -d "$payload" "$WEBHOOK" || true
