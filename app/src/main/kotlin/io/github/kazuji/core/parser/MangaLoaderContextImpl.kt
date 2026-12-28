@@ -24,6 +24,7 @@ import io.github.kazuji.core.util.ext.toMimeType
 import io.github.kazuji.core.util.ext.use
 import org.koitharu.kotatsu.parsers.MangaLoaderContext
 import org.koitharu.kotatsu.parsers.MangaParser
+import org.koitharu.kotatsu.parsers.ParsersBundle
 import org.koitharu.kotatsu.parsers.bitmap.Bitmap
 import org.koitharu.kotatsu.parsers.config.MangaSourceConfig
 import org.koitharu.kotatsu.parsers.model.MangaSource
@@ -47,6 +48,8 @@ class MangaLoaderContextImpl @Inject constructor(
     private val webViewExecutor: WebViewExecutor,
     private val webViewRequestInterceptorExecutor: WebViewRequestInterceptorExecutor,
 ) : MangaLoaderContext() {
+
+    override val parsers: ParsersBundle = bundledParsers
 
     private val webViewUserAgent by lazy { obtainWebViewUserAgent() }
 

@@ -10,6 +10,7 @@ import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.core.text.inSpans
 import io.github.kazuji.R
+import io.github.kazuji.core.parser.bundledParsers
 import io.github.kazuji.core.parser.external.ExternalMangaSource
 import io.github.kazuji.core.util.ext.getDisplayName
 import io.github.kazuji.core.util.ext.toLocale
@@ -17,7 +18,7 @@ import io.github.kazuji.core.util.ext.toLocaleOrNull
 import io.github.kazuji.mihon.model.MihonMangaSource
 import io.github.kazuji.mihon.parsers.model.ContentType as MihonContentType
 import org.koitharu.kotatsu.parsers.model.ContentType
-import org.koitharu.kotatsu.parsers.model.MangaParserSource
+import org.koitharu.kotatsu.parsers.model.ParserMangaSource
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.splitTwoParts
 import java.util.Locale
@@ -54,10 +55,7 @@ fun MangaSource(name: String?, title: String? = null): MangaSource {
 	if (name.startsWith("mihon:") || name.startsWith("MIHON_")) {
 		return AnonymousMangaSource(name, title)
 	}
-	MangaParserSource.entries.forEach {
-		if (it.name == name) return it
-	}
-	return UnknownMangaSource
+	return bundledParsers.findSource(name) ?: UnknownMangaSource
 }
 
 data class AnonymousMangaSource(
@@ -69,7 +67,7 @@ fun Collection<String>.toMangaSources() = map { MangaSource(it) }
 
 fun MangaSource.isNsfw(): Boolean = when (val source = unwrap()) {
 	is MangaSourceInfo -> source.mangaSource.isNsfw()
-	is MangaParserSource -> source.contentType == ContentType.HENTAI
+	is ParserMangaSource -> source.contentType == ContentType.HENTAI
 	is MihonMangaSource -> source.isNsfw
 	else -> false
 }
@@ -84,6 +82,7 @@ val ContentType.titleResId
 		ContentType.MANHWA -> R.string.content_type_manhwa
 		ContentType.MANHUA -> R.string.content_type_manhua
 		ContentType.NOVEL -> R.string.content_type_novel
+		ContentType.BOOK -> R.string.content_type_book
 		ContentType.ONE_SHOT -> R.string.content_type_one_shot
 		ContentType.DOUJINSHI -> R.string.content_type_doujinshi
 		ContentType.IMAGE_SET -> R.string.content_type_image_set
@@ -97,10 +96,10 @@ tailrec fun MangaSource.unwrap(): MangaSource = if (this is MangaSourceInfo) {
 	this
 }
 
-fun MangaSource.getLocale(): Locale? = (unwrap() as? MangaParserSource)?.locale?.toLocaleOrNull()
+fun MangaSource.getLocale(): Locale? = (unwrap() as? ParserMangaSource)?.locale?.toLocaleOrNull()
 
 fun MangaSource.getSummary(context: Context): String? = when (val source = unwrap()) {
-	is MangaParserSource -> {
+	is ParserMangaSource -> {
 		val type = context.getString(source.contentType.titleResId)
 		val locale = source.locale.toLocale().getDisplayName(context)
 		context.getString(R.string.source_summary_pattern, type, locale)
@@ -133,7 +132,7 @@ fun MangaSource.getSummary(context: Context): String? = when (val source = unwra
 }
 
 fun MangaSource.getTitle(context: Context): String = when (val source = unwrap()) {
-	is MangaParserSource -> source.title
+	is ParserMangaSource -> source.title
 	LocalMangaSource -> context.getString(R.string.local_storage)
 	TestMangaSource -> context.getString(R.string.test_parser)
 	is ExternalMangaSource -> source.resolveName(context)
@@ -143,7 +142,7 @@ fun MangaSource.getTitle(context: Context): String = when (val source = unwrap()
 }
 
 val MangaSource.isBroken: Boolean
-	get() = (this as? MangaParserSource)?.isBroken == true
+	get() = (this as? ParserMangaSource)?.isBroken == true
 
 fun SpannableStringBuilder.appendIcon(textView: TextView, @DrawableRes resId: Int): SpannableStringBuilder {
 	val icon = ContextCompat.getDrawable(textView.context, resId) ?: return this
