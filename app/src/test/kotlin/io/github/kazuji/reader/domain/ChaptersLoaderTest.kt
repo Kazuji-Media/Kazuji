@@ -17,6 +17,25 @@ import org.koitharu.kotatsu.parsers.model.MangaPage
 
 class ChaptersLoaderTest {
     @Test
+    fun `renumbered chapter keeps the loaded pages without a second request`() = runTest {
+        val fixture = fixture(2, 5)
+        fixture.loader.loadSingleChapter(1)
+        fixture.loader.loadPrevNextChapter(fixture.details, 1, true)
+        val originalPages = fixture.loader.getPages(1)
+        val refreshed = mock(MangaDetails::class.java)
+        `when`(refreshed.allChapters).thenReturn(fixture.chapters.map { it.copy(id = it.id + 100) })
+        fixture.loader.init(refreshed)
+        assertFalse(fixture.loader.rebindPages(1, 999))
+        assertTrue(fixture.loader.rebindPages(1, 101))
+        assertEquals(originalPages, fixture.loader.getPages(101))
+        assertEquals(5, fixture.loader.getPagesCount(101))
+        assertTrue(fixture.loader.snapshot().all { it.chapterId == 101L })
+        assertFalse(fixture.loader.hasPages(1))
+        assertFalse(fixture.loader.hasPages(2))
+        verify(fixture.repository, times(1)).getPages(fixture.chapters.first())
+    }
+
+    @Test
     fun `repeated forward and backward requests load only once`() = runTest {
         val fixture = fixture(3, 10)
         fixture.loader.loadSingleChapter(2)

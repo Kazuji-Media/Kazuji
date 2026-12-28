@@ -524,7 +524,7 @@ class ReaderViewModel @Inject constructor(
                 }
                 applyStartState(state)
                 deferredDetails = null
-                publishReaderContent(details)
+                publishReaderContent(details, chapter)
                 if (timedOut) {
                     onShowToast.call(R.string.smart_resume_update_timeout)
                 }
@@ -541,9 +541,8 @@ class ReaderViewModel @Inject constructor(
                                         mangaDetails.value = details
                                     }
                                     val currentChapterId = readingState.value?.chapterId
-                                    val wasCurrentChapterLocal = currentChapterId?.let {
-                                        chaptersLoader.peekChapter(it)?.source == LocalMangaSource
-                                    } ?: false
+                                    val priorChapter = currentChapterId?.let(chaptersLoader::peekChapter) ?: startChapter
+                                    val wasCurrentChapterLocal = priorChapter?.source == LocalMangaSource
                                     chaptersLoader.init(details)
                                     val isCurrentChapterLocal = currentChapterId?.let {
                                         chaptersLoader.peekChapter(it)?.source == LocalMangaSource
@@ -613,7 +612,7 @@ class ReaderViewModel @Inject constructor(
                                             }
                                         }
                                     }
-                                    publishReaderContent(details)
+                                    publishReaderContent(details, priorChapter)
                                 }
                             }
                     } finally {
@@ -684,7 +683,27 @@ class ReaderViewModel @Inject constructor(
         readingState.value = state
     }
 
-    private suspend fun publishReaderContent(details: MangaDetails) {
+    private suspend fun publishReaderContent(details: MangaDetails, priorChapter: MangaChapter?) {
+        val state = readingState.value ?: return
+        val current = chaptersLoader.peekChapter(state.chapterId)
+        if (current != null) {
+            selectedBranch.value = current.branch
+        } else if (priorChapter?.id == state.chapterId) {
+            // A refresh can rotate ids even when no successor is available. Match the open pages
+            // to the fresh list before computing progress or writing the saved chapter back.
+            val replacement = details.allChapters.findResumeChapter(priorChapter)
+            if (replacement == null || !chaptersLoader.rebindPages(state.chapterId, replacement.id)) {
+                // An incomplete response must not replace the user's last usable position.
+                mangaDetails.value?.let { chaptersLoader.init(it) }
+                notifyStateChanged()
+                content.value = ReaderContent(chaptersLoader.snapshot(), readingState.value)
+                return
+            }
+            selectedBranch.value = replacement.branch
+            readingState.update { if (it?.chapterId == state.chapterId) it.copy(chapterId = replacement.id) else it }
+        } else {
+            return
+        }
         mangaDetails.value = details.filterChapters(selectedBranch.value)
         if (!isIncognitoMode.firstNotNull()) {
             readingState.value?.let {
@@ -751,10 +770,10 @@ class ReaderViewModel @Inject constructor(
         val chaptersCount = chapters.size
         val chapterIndex = chapters.indexOfFirst { x -> x.id == chapterId }
         val pagesCount = chaptersLoader.getPagesCount(chapterId)
-        if (chaptersCount == 0 || pagesCount == 0) {
+        if (chapterIndex < 0 || pagesCount == 0) {
             return PROGRESS_NONE
         }
-        val pagePercent = (pageIndex + 1) / pagesCount.toFloat()
+        val pagePercent = (pageIndex.coerceIn(0, pagesCount - 1) + 1) / pagesCount.toFloat()
         val ppc = 1f / chaptersCount
         return ppc * chapterIndex + ppc * pagePercent
     }

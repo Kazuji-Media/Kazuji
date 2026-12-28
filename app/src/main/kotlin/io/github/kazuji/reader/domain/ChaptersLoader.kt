@@ -74,6 +74,15 @@ class ChaptersLoader @Inject constructor(
 
 	fun peekChapter(chapterId: Long): MangaChapter? = chapters[chapterId]
 
+	/** Keep the open pages across an id change. Adjacent chapters belong to the previous list. */
+	suspend fun rebindPages(oldId: Long, newId: Long): Boolean = mutex.withLock {
+		if (chapters[newId] == null) return@withLock false
+		val pages = chapterPages.subList(oldId).map { it.copy(chapterId = newId) }
+		if (pages.isEmpty()) return@withLock false
+		chapterPages.clear()
+		chapterPages.addLast(newId, pages)
+	}
+
 	fun hasPages(chapterId: Long): Boolean {
 		return chapterId in chapterPages
 	}

@@ -118,6 +118,26 @@ class SmartResumeReaderTest {
     }
 
     @Test
+    fun renumberedChapterWithoutASuccessorKeepsItsPageAndHistory() = runBlocking {
+        setWaiting()
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
+        val refreshed = fixture.saved.copy(
+            chapters = checkNotNull(fixture.saved.chapters).map { it.copy(id = it.id + 100) },
+        )
+        launch(fixture).use { scenario ->
+            val model = model(scenario)
+            withTimeout(30_000) { model.readerMode.first { it != null } }
+            fixture.update.complete(Result.success(refreshed))
+            awaitChapter(model, 129)
+            assertEquals(13, model.readingState.value?.page)
+            val saved = checkNotNull(history.getOne(refreshed))
+            assertEquals(129L, saved.chapterId)
+            assertEquals(13, saved.page)
+            assertTrue(saved.percent in 0.99f..1f)
+        }
+    }
+
+    @Test
     fun timeoutResumesSavedChapterAndIgnoresLateSuccessor() = runBlocking {
         setWaiting()
         val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
