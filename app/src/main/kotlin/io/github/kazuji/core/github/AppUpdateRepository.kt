@@ -22,7 +22,7 @@ class AppUpdateRepository @Inject constructor(
 	private val changelogUrl = buildString {
 		append("https://raw.githubusercontent.com/")
 		append(context.getString(R.string.github_updates_repo))
-		append("/refs/heads/devel/CHANGELOG.md")
+		append("/refs/heads/main/CHANGELOG.md")
 	}
 
 	suspend fun fetchChangelog(): String? = withContext(Dispatchers.IO) {

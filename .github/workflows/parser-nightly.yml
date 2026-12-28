@@ -40,7 +40,11 @@ jobs:
           current=$(sed -n 's/^parsers = "\([^"]*\)"$/\1/p' gradle/libs.versions.toml)
           [[ -n "$current" && "$current" != *$'\n'* ]]
           build=true
-          if [[ "$current" == "$sha" ]] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # A reviewed app change may pin a parser PR before it reaches master.
+          # Only a parser dispatch or a manual run may change the reviewed pin.
+          if [[ "$GITHUB_EVENT_NAME" == push && "$current" != "$sha" ]]; then
+            build=false
+          elif [[ "$current" == "$sha" ]] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             build=false
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -79,6 +83,20 @@ jobs:
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0
 
+      - name: Wait for the pinned parser artifact
+        if: steps.parser.outputs.build == 'true'
+        env:
+          PARSER_SHA: ${{ steps.parser.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The first request triggers a JitPack build, which can outlast Gradle's read timeout.
+          jar="$RUNNER_TEMP/kotatsu-parsers-redo-$PARSER_SHA.jar"
+          curl --fail --silent --show-error --location --connect-timeout 15 --max-time 150 \
+            --retry 6 --retry-delay 15 --retry-max-time 600 --retry-all-errors \
+            "https://jitpack.io/com/github/Kazuji-Media/kotatsu-parsers-redo/$PARSER_SHA/kotatsu-parsers-redo-$PARSER_SHA.jar" \
+            --output "$jar"
+          unzip -Z1 "$jar" | grep -Fx 'org/koitharu/kotatsu/parsers/MangaLoaderContext.class'
+
       - name: Prepare signing
         if: steps.parser.outputs.build == 'true'
         env:
@@ -105,7 +123,7 @@ jobs:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
-          ./gradlew --no-daemon assembleNightly --stacktrace --no-configuration-cache
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleNightly --stacktrace --no-configuration-cache
           test -s app/build/outputs/apk/nightly/app-nightly.apk
           sha256sum app/build/outputs/apk/nightly/app-nightly.apk
 
