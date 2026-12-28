@@ -23,7 +23,7 @@ sealed interface MangaUpdates {
 		fun lastChapterDate(): Long {
 			val lastChapter = newChapters.lastOrNull()
 			return lastChapter?.uploadDate?.ifZero { System.currentTimeMillis() }
-				?: (manga.chapters?.lastOrNull()?.uploadDate ?: 0L)
+				?: (manga.chapters?.lastOrNull { it.branch == branch }?.uploadDate ?: 0L)
 		}
 	}
 

@@ -14,7 +14,8 @@ class GetTracksUseCase @Inject constructor(
 		return repository.getTracks(
 			offset = 0,
 			limit = limit,
-			minActivityTime = now - TimeUnit.DAYS.toMillis(MAX_INACTIVE_DAYS),
+			// A manual refresh checks the whole library, including inactive titles.
+			minActivityTime = if (limit == Int.MAX_VALUE) 0L else now - TimeUnit.DAYS.toMillis(MAX_INACTIVE_DAYS),
 			// Inactive manga must still be re-checked occasionally: last_chapter_date only
 			// advances when a check runs, so without this floor a manga that crosses the
 			// inactivity window (hiatus, or a source without upload dates) would be

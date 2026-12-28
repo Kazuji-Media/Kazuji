@@ -33,6 +33,7 @@ import androidx.appcompat.R as appcompatR
 
 abstract class BaseActivity<B : ViewBinding> :
 	AppCompatActivity(),
+	ExceptionResolver.Owner,
 	OnApplyWindowInsetsListener,
 	ScreenshotPolicyHelper.ContentContainer {
 
@@ -41,7 +42,7 @@ abstract class BaseActivity<B : ViewBinding> :
 	lateinit var viewBinding: B
 		private set
 
-	protected lateinit var exceptionResolver: ExceptionResolver
+	final override lateinit var exceptionResolver: ExceptionResolver
 		private set
 
 	@JvmField

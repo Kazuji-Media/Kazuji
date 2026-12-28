@@ -19,6 +19,7 @@ import io.github.kazuji.R
 import io.github.kazuji.core.LocalizedAppContext
 import io.github.kazuji.core.db.TABLE_HISTORY
 import io.github.kazuji.core.model.getTitle
+import io.github.kazuji.core.model.isNsfw
 import io.github.kazuji.core.nav.AppRouter
 import io.github.kazuji.core.nav.ReaderIntent
 import io.github.kazuji.core.parser.MangaDataRepository
@@ -72,7 +73,7 @@ class AppShortcutManager @Inject constructor(
 	}
 
 	override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
-		if (key == AppSettings.KEY_SHORTCUTS) {
+		if (key == AppSettings.KEY_SHORTCUTS || key == AppSettings.KEY_DISABLE_NSFW) {
 			if (settings.isDynamicShortcutsEnabled) {
 				onInvalidated(emptySet())
 			} else {
@@ -118,9 +119,12 @@ class AppShortcutManager @Inject constructor(
 	}
 
 	private suspend fun updateShortcutsImpl() = runCatchingCancellable {
-		val maxShortcuts = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context).coerceAtLeast(5)
-		val shortcuts = historyRepository.getList(0, maxShortcuts)
-			.filter { x -> x.title.isNotEmpty() }
+		val maxShortcuts = ShortcutManagerCompat.getMaxShortcutCountPerActivity(context).coerceAtMost(5)
+		val skipNsfw = settings.isNsfwContentDisabled
+		val limit = if (skipNsfw) maxShortcuts * 4 else maxShortcuts
+		val shortcuts = historyRepository.getList(0, limit)
+			.filter { it.title.isNotEmpty() && (!skipNsfw || !it.isNsfw()) }
+			.take(maxShortcuts)
 			.map { buildShortcutInfo(it) }
 		ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
 	}.onFailure {

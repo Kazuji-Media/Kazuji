@@ -15,25 +15,25 @@ import io.github.kazuji.core.parser.MangaRepository
 import io.github.kazuji.core.parser.ParserMangaRepository
 import io.github.kazuji.core.prefs.AppSettings
 import io.github.kazuji.core.util.ext.mapItems
+import io.github.kazuji.core.util.ext.printStackTraceDebug
 import io.github.kazuji.core.util.ext.toInstantOrNull
 import io.github.kazuji.details.domain.ProgressUpdateUseCase
 import io.github.kazuji.list.domain.ListFilterOption
 import org.koitharu.kotatsu.parsers.config.ConfigKey
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.ifZero
+import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import io.github.kazuji.tracker.data.TrackEntity
 import io.github.kazuji.tracker.data.TrackLogEntity
 import io.github.kazuji.tracker.data.toTrackingLogItem
 import io.github.kazuji.tracker.domain.model.MangaTracking
 import io.github.kazuji.tracker.domain.model.MangaUpdates
 import io.github.kazuji.tracker.domain.model.TrackingLogItem
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 private const val NO_ID = 0L
 private const val MAX_LOG_SIZE = 120
-private const val MAX_STALE_UPDATE_DAYS = 90L
 
 @Reusable
 class TrackingRepository @Inject constructor(
@@ -168,7 +168,6 @@ class TrackingRepository @Inject constructor(
 
 	suspend fun gc() = db.withTransaction {
 		db.getTracksDao().gc()
-		db.getTracksDao().clearStaleCounters(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(MAX_STALE_UPDATE_DAYS))
 		db.getTrackLogsDao().run {
 			gc()
 			trim(MAX_LOG_SIZE)
@@ -176,11 +175,11 @@ class TrackingRepository @Inject constructor(
 	}
 
 	suspend fun saveUpdates(updates: MangaUpdates) {
+		val hasNewChapters = updates is MangaUpdates.Success && updates.isValid && updates.isNotEmpty()
 		db.withTransaction {
 			val track = getOrCreateTrack(updates.manga.id).mergeWith(updates)
 			db.getTracksDao().upsert(track)
-			if (updates is MangaUpdates.Success && updates.isValid && updates.newChapters.isNotEmpty()) {
-				progressUpdateUseCase(updates.manga)
+			if (updates is MangaUpdates.Success && hasNewChapters) {
 				val logEntity = TrackLogEntity(
 					mangaId = updates.manga.id,
 					chapters = updates.newChapters.joinToString("\n") { x -> x.name },
@@ -188,6 +187,14 @@ class TrackingRepository @Inject constructor(
 					isUnread = true,
 				)
 				db.getTrackLogsDao().insert(logEntity)
+			}
+		}
+		if (hasNewChapters) {
+			// A page count may require a network call. A failed refresh must not roll back the check.
+			runCatchingCancellable {
+				progressUpdateUseCase(updates.manga)
+			}.onFailure {
+				it.printStackTraceDebug("TrackingRepository::saveUpdates")
 			}
 		}
 	}

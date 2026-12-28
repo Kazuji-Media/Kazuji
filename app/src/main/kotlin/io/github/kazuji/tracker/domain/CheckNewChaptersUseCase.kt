@@ -8,9 +8,7 @@ import io.github.kazuji.core.parser.MangaRepository
 import io.github.kazuji.core.util.MultiMutex
 import io.github.kazuji.core.util.ext.printStackTraceDebug
 import io.github.kazuji.core.util.ext.toInstantOrNull
-import io.github.kazuji.core.model.MangaHistory
 import io.github.kazuji.history.data.HistoryRepository
-import io.github.kazuji.list.domain.ReadingProgress
 import io.github.kazuji.local.data.LocalMangaRepository
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -83,15 +81,13 @@ class CheckNewChaptersUseCase @Inject constructor(
 
 	private suspend fun invokeImpl(track: MangaTracking): MangaUpdates = runCatchingCancellable {
 		val details = getFullManga(track.manga)
-		val history = historyRepository.getOne(track.manga)
-		val historyChapterId = history?.chapterId ?: 0L
+		val historyChapterId = historyRepository.getOne(track.manga)?.chapterId ?: 0L
 		val branch = getBranch(details, track.lastChapterId, historyChapterId)
 		val updates = compare(track, details, branch, historyChapterId)
 		if (updates.isValid && updates.newChapters.isNotEmpty()) {
 			updates.filterReadAndStaleChapters(
 				chapters = details.getChapters(branch),
-				history = history,
-				similarHistories = historyRepository.findSimilarByTitle(details, SIMILAR_HISTORY_LIMIT),
+				historyChapterId = historyChapterId,
 			)
 		} else {
 			updates
@@ -231,71 +227,26 @@ class CheckNewChaptersUseCase @Inject constructor(
 	}
 
 	/**
-	 * Drops "new" chapters the user has already read (here or in a similar-titled manga from
-	 * another source) and, unless the comparison started from the chapter the previous check ended on,
-	 * chapters too old to be a genuine update.
-	 *
-	 * The age limit keeps a first check, anchored on the reading position or a date, from reporting a
-	 * whole backlog. Chapters after the previous check's last chapter appeared since that check whatever
-	 * date the source gives them, and the track moves past whatever is dropped here, so they must stay.
+	 * Only an exact history match in this branch is evidence of a read chapter. Similar titles on
+	 * another source can have different numbering. Keep backdated releases after a known baseline.
 	 */
 	private fun MangaUpdates.Success.filterReadAndStaleChapters(
 		chapters: List<MangaChapter>,
-		history: MangaHistory?,
-		similarHistories: List<MangaHistory>,
+		historyChapterId: Long,
 	): MangaUpdates.Success {
-		if (!isValid || newChapters.isEmpty()) {
-			return this
-		}
-		val readChapters = maxOf(
-			history.getReadChaptersCount(chapters),
-			similarHistories.maxOfOrNull { it.estimatedReadChaptersCount() } ?: 0,
-		)
+		val lastRead = if (historyChapterId == 0L) -1 else chapters.indexOfFirst { it.id == historyChapterId }
+		if (lastRead < 0 && isAnchoredOnTrack) return this
 		val minChapterDate = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(MAX_STALE_CHAPTER_DAYS)
+		// Both lists are in source order, including when a date-based comparison skipped chapters.
+		var index = 0
 		val filtered = newChapters.filter { chapter ->
-			chapter.isAfterReadPosition(chapters, readChapters) &&
-				(isAnchoredOnTrack || chapter.isRecentEnough(minChapterDate))
+			while (index <= lastRead && chapters[index].id != chapter.id) index++
+			index > lastRead && (isAnchoredOnTrack || chapter.uploadDate == 0L || chapter.uploadDate >= minChapterDate)
 		}
 		return if (filtered.size == newChapters.size) this else copy(newChapters = filtered)
 	}
 
-	private fun MangaChapter.isAfterReadPosition(chapters: List<MangaChapter>, readChapters: Int): Boolean {
-		if (readChapters <= 0) {
-			return true
-		}
-		val index = chapters.indexOfFirst { it.id == id }
-		return index < 0 || index >= readChapters
-	}
-
-	private fun MangaChapter.isRecentEnough(minChapterDate: Long): Boolean {
-		return uploadDate == 0L || uploadDate >= minChapterDate
-	}
-
-	private fun MangaHistory?.getReadChaptersCount(chapters: List<MangaChapter>): Int {
-		if (this == null) {
-			return 0
-		}
-		val index = chapters.indexOfFirst { it.id == chapterId }
-		return when {
-			index >= 0 -> index + 1
-			else -> estimatedReadChaptersCount().coerceAtMost(chapters.size)
-		}
-	}
-
-	private fun MangaHistory.estimatedReadChaptersCount(): Int {
-		if (chaptersCount <= 0 || !ReadingProgress.isValid(percent)) {
-			return 0
-		}
-		return if (ReadingProgress.isCompleted(percent)) {
-			chaptersCount
-		} else {
-			(percent * chaptersCount).toInt().coerceIn(0, chaptersCount)
-		}
-	}
-
 	private companion object {
-
-		const val SIMILAR_HISTORY_LIMIT = 8
 		const val MAX_STALE_CHAPTER_DAYS = 90L
 	}
 }

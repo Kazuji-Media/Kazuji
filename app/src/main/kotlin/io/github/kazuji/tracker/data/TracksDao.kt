@@ -37,7 +37,7 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 					AND favourites.deleted_at = 0
 					AND favourites.created_at >= :minActivityTime
 			)
-		ORDER BY last_check_time ASC
+		ORDER BY last_check_time ASC, manga_id ASC
 		LIMIT :limit OFFSET :offset
 		""",
 	)
@@ -93,9 +93,6 @@ abstract class TracksDao : MangaQueryBuilder.ConditionCallback {
 
 	@Query("UPDATE tracks SET chapters_new = 0 WHERE manga_id = :mangaId")
 	abstract suspend fun clearCounter(mangaId: Long)
-
-	@Query("UPDATE tracks SET chapters_new = 0 WHERE chapters_new > 0 AND last_chapter_date > 0 AND last_chapter_date < :minChapterDate")
-	abstract suspend fun clearStaleCounters(minChapterDate: Long)
 
 	@Query("DELETE FROM tracks WHERE manga_id = :mangaId")
 	abstract suspend fun delete(mangaId: Long)
