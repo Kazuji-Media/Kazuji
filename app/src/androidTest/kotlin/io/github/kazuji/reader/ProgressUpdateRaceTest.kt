@@ -24,6 +24,7 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -34,7 +35,8 @@ import javax.inject.Inject
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class ProgressUpdateRaceTest {
-    @get:Rule val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(AppSettings.KEY_OFFLINE_DISABLED)
     @Inject lateinit var cache: MemoryContentCache
     @Inject lateinit var history: HistoryRepository
     @Inject lateinit var database: MangaDatabase

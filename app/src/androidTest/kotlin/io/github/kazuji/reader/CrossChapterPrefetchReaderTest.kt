@@ -7,8 +7,6 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import androidx.work.Configuration
-import androidx.work.WorkManager
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import io.github.kazuji.SampleData
@@ -35,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -52,7 +51,10 @@ import kotlin.concurrent.thread
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class CrossChapterPrefetchReaderTest {
-    @get:Rule val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(
+        AppSettings.KEY_PAGES_PRELOAD, AppSettings.KEY_WEBTOON_PULL_GESTURE,
+    )
     @Inject lateinit var cache: MemoryContentCache
     @Inject lateinit var data: MangaDataRepository
     // Production initializes networking off the main thread; HiltTestApplication needs the same warm-up.
@@ -61,11 +63,7 @@ class CrossChapterPrefetchReaderTest {
 
     @Before
     fun setUp() {
-        try {
-            WorkManager.getInstance(context)
-        } catch (_: IllegalStateException) {
-            WorkManager.initialize(context, Configuration.Builder().build())
-        }
+        initializeReaderTestWorkManager(context)
         hiltRule.inject()
     }
 

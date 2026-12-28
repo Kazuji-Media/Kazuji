@@ -36,6 +36,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -48,7 +49,11 @@ import javax.inject.Inject
 @HiltAndroidTest
 @RunWith(AndroidJUnit4::class)
 class SmartResumeReaderTest {
-    @get:Rule val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(
+        AppSettings.KEY_SMART_RESUME, AppSettings.KEY_SMART_RESUME_MODE,
+        AppSettings.KEY_SMART_RESUME_PERCENTAGE, AppSettings.KEY_SMART_RESUME_WAIT,
+    )
     @Inject lateinit var cache: MemoryContentCache
     @Inject lateinit var data: MangaDataRepository
     @Inject lateinit var history: HistoryRepository
@@ -109,6 +114,32 @@ class SmartResumeReaderTest {
             fixture.update.complete(Result.success(fixture.updated))
             awaitChapter(model, 30)
             assertEquals(30L, history.getOne(fixture.updated)?.chapterId)
+        }
+    }
+
+    @Test
+    fun timeoutResumesSavedChapterAndIgnoresLateSuccessor() = runBlocking {
+        setWaiting()
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
+        launch(fixture).use { scenario ->
+            val model = model(scenario)
+            awaitChapter(model, 29)
+            assertEquals(13, model.readingState.value?.page)
+            fixture.update.complete(Result.success(fixture.updated))
+            withTimeout(30_000) { model.mangaDetails.first { it?.isLoaded == true } }
+            assertEquals(29L, model.readingState.value?.chapterId)
+        }
+    }
+
+    @Test
+    fun timeoutUsesChapterListStoredMeanwhile() = runBlocking {
+        setWaiting()
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
+        launch(fixture).use { scenario ->
+            val model = model(scenario)
+            withTimeout(30_000) { model.readerMode.first { it != null } }
+            data.storeManga(fixture.updated, replaceExisting = true)
+            awaitChapter(model, 30)
         }
     }
 
