@@ -340,7 +340,7 @@ class ReaderInfoBarView @JvmOverloads constructor(
 		val manager = context.packageManager
 		val resources = manager.getResourcesForApplication("com.android.systemui")
 		val resId = resources.getIdentifier(name, "dimen", "com.android.systemui")
-		resources.getDimensionPixelOffset(resId)
+		if (resId == 0) fallback else resources.getDimensionPixelOffset(resId)
 	}.onFailure {
 		it.printStackTraceDebug("ReaderInfoBarView::getSystemUiDimensionOffset")
 	}.getOrDefault(fallback)

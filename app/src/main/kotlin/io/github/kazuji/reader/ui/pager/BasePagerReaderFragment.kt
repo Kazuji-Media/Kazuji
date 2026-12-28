@@ -13,8 +13,6 @@ import androidx.viewpager2.widget.ViewPager2
 import androidx.viewpager2.widget.ViewPager2.PageTransformer
 import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import io.github.kazuji.R
 import io.github.kazuji.core.os.NetworkState
@@ -48,6 +46,7 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 	lateinit var pageLoader: PageLoader
 
 	private var pagerLifecycleDispatcher: PagerLifecycleDispatcher? = null
+	private var pendingSelection: ReaderState? = null
 
 	override fun onCreateViewBinding(
 		inflater: LayoutInflater,
@@ -60,8 +59,12 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 	) {
 		super.onViewBindingCreated(binding, savedInstanceState)
 		with(binding.pager) {
+			// A restored adapter index can now belong to a different chapter. ReaderState owns restoration.
+			isSaveEnabled = false
 			onInitPager(this)
-			doOnPageChanged(::notifyPageChanged)
+			doOnPageChanged { position ->
+				if (pendingSelection == null && adapter != null) notifyPageChanged(position)
+			}
 			setOnGenericMotionListener(this@BasePagerReaderFragment)
 			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 				recyclerView?.defaultFocusHighlightEnabled = false
@@ -92,6 +95,7 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 		pagerLifecycleDispatcher = null
 		requireViewBinding().pager.adapter = null
 		super.onDestroyView()
+		pendingSelection = null
 	}
 
 	override fun onZoomIn() {
@@ -116,26 +120,34 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 		return false
 	}
 
-	override suspend fun onPagesChanged(pages: List<ReaderPage>, pendingState: ReaderState?) = coroutineScope {
-		val items = launch {
+	override suspend fun onPagesChanged(pages: List<ReaderPage>, pendingState: ReaderState?) {
+		val pager = requireViewBinding().pager
+		val oldPosition = pager.currentItem
+		val anchor = pendingState ?: if (pager.scrollState == ViewPager2.SCROLL_STATE_IDLE) getCurrentState() else null
+		val position = if (anchor == null) -1 else pages.indexOfFirst {
+			it.chapterId == anchor.chapterId && it.index == anchor.page
+		}
+		// The pager can report page zero while attaching, or the old index after a prepend.
+		// Neither is a user selection. Save the intended chapter and page until the diff is applied.
+		pendingSelection = anchor?.takeIf { position >= 0 && (pendingState != null || position != oldPosition) }
+		try {
 			requireAdapter().setItems(pages)
+			// The initial StateFlow emission can arrive before onViewBindingCreated attaches the adapter.
 			yield()
 			pagerLifecycleDispatcher?.postInvalidate()
-		}
-		if (pendingState != null) {
-			val position = pages.indexOfFirst {
-				it.chapterId == pendingState.chapterId && it.index == pendingState.page
-			}
-			items.join()
-			if (position != -1) {
-				requireViewBinding().pager.setCurrentItem(position, false)
-				notifyPageChanged(position)
-			} else {
+			if (pendingSelection != null) {
+				// Do not pull a user back if a swipe started while the adjacent chapter was loading.
+				val stillIdle = pager.currentItem == oldPosition && pager.scrollState == ViewPager2.SCROLL_STATE_IDLE
+				if (pendingState != null || stillIdle) {
+					pager.setCurrentItem(position, false)
+				}
+				notifyPageChanged(pager.currentItem)
+			} else if (pendingState != null && position == -1) {
 				Snackbar.make(requireView(), R.string.not_found_404, Snackbar.LENGTH_SHORT)
 					.show()
 			}
-		} else {
-			items.join()
+		} finally {
+			if (viewBinding?.pager === pager) pendingSelection = null
 		}
 	}
 
@@ -162,7 +174,7 @@ abstract class BasePagerReaderFragment : BaseReaderFragment<FragmentReaderPagerB
 		}
 	}
 
-	override fun getCurrentState(): ReaderState? = viewBinding?.run {
+	override fun getCurrentState(): ReaderState? = pendingSelection ?: viewBinding?.run {
 		val adapter = pager.adapter as? BaseReaderAdapter<*>
 		val page = adapter?.getItemOrNull(pager.currentItem) ?: return@run null
 		ReaderState(
