@@ -155,10 +155,11 @@ jobs:
           set -euo pipefail
           apk=app/build/outputs/apk/release/app-release.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-          # Kazuji stable certificate, also published in the site's Digital Asset Links.
-          expected=cf85061081c31b702753d7bbf20c634a29c5c758394c8b852a93922234bd5e9c
+          # The published APK must pass the same signer check as the installed application.
+          validator=app/src/main/kotlin/io/github/kazuji/core/os/AppValidator.kt
+          expected=$(sed -n 's/^[[:space:]]*private const val CERT_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' "$validator")
           actual=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          if [[ "$actual" != "$expected" ]]; then
+          if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
             echo "::error::The APK is not signed with the Kazuji stable certificate."
             exit 1
           fi
