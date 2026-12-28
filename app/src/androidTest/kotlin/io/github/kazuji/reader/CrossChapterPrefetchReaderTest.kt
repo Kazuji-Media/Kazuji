@@ -7,11 +7,15 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import dagger.hilt.android.testing.UninstallModules
 import io.github.kazuji.SampleData
+import io.github.kazuji.core.MangaDatabaseModule
 import io.github.kazuji.core.cache.MemoryContentCache
 import io.github.kazuji.core.cache.SafeDeferred
+import io.github.kazuji.core.db.MangaDatabase
 import io.github.kazuji.core.model.MangaSource
 import io.github.kazuji.core.model.TestMangaSource
 import io.github.kazuji.core.nav.ReaderIntent
@@ -28,6 +32,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
@@ -49,8 +54,10 @@ import kotlin.concurrent.thread
 
 /** Delay adjacent metadata until the old-page callback has run, then observe real image requests. */
 @HiltAndroidTest
+@UninstallModules(MangaDatabaseModule::class)
 @RunWith(AndroidJUnit4::class)
 class CrossChapterPrefetchReaderTest {
+    @BindValue @JvmField val database: MangaDatabase = createReaderTestDatabase()
     @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
     @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(
         AppSettings.KEY_PAGES_PRELOAD, AppSettings.KEY_WEBTOON_PULL_GESTURE,
@@ -60,6 +67,9 @@ class CrossChapterPrefetchReaderTest {
     // Production initializes networking off the main thread; HiltTestApplication needs the same warm-up.
     @Inject @MangaHttpClient lateinit var httpClient: OkHttpClient
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @After
+    fun closeDatabase() = database.close()
 
     @Before
     fun setUp() {

@@ -2,10 +2,21 @@ package io.github.kazuji.reader
 
 import android.content.Context
 import androidx.preference.PreferenceManager
+import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import org.junit.rules.ExternalResource
+import io.github.kazuji.core.db.DatabasePrePopulateCallback
+import io.github.kazuji.core.db.MangaDatabase
+
+/** Each scenario writes its synthetic titles and reading positions to a fresh Room database. */
+internal fun createReaderTestDatabase(): MangaDatabase {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    return Room.inMemoryDatabaseBuilder(context, MangaDatabase::class.java)
+        .addCallback(DatabasePrePopulateCallback(context.resources))
+        .build()
+}
 
 /** HiltTestApplication does not implement the production application's WorkManager configuration. */
 internal fun initializeReaderTestWorkManager(context: Context) {

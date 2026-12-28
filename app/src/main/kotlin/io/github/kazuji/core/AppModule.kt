@@ -69,6 +69,17 @@ import javax.inject.Singleton
 
 @Module
 @InstallIn(SingletonComponent::class)
+object MangaDatabaseModule {
+
+	@Provides
+	@Singleton
+	fun provideMangaDatabase(
+		@ApplicationContext context: Context,
+	): MangaDatabase = MangaDatabase(context)
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
 interface AppModule {
 
 	@Binds
@@ -91,12 +102,6 @@ interface AppModule {
 			@ApplicationContext context: Context,
 			settings: AppSettings,
 		) = NetworkState(context.connectivityManager, settings)
-
-		@Provides
-		@Singleton
-		fun provideMangaDatabase(
-			@ApplicationContext context: Context,
-		): MangaDatabase = MangaDatabase(context)
 
 		@Provides
 		@Singleton

@@ -9,11 +9,15 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import dagger.hilt.android.testing.UninstallModules
 import io.github.kazuji.SampleData
+import io.github.kazuji.core.MangaDatabaseModule
 import io.github.kazuji.core.cache.MemoryContentCache
 import io.github.kazuji.core.cache.SafeDeferred
+import io.github.kazuji.core.db.MangaDatabase
 import io.github.kazuji.core.model.LocalMangaSource
 import io.github.kazuji.core.model.TestMangaSource
 import io.github.kazuji.core.nav.ReaderIntent
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,8 +52,10 @@ import javax.inject.Inject
 
 /** Exercise the actual Activity/ViewModel/history path with cached metadata and local test images. */
 @HiltAndroidTest
+@UninstallModules(MangaDatabaseModule::class)
 @RunWith(AndroidJUnit4::class)
 class SmartResumeReaderTest {
+    @BindValue @JvmField val database: MangaDatabase = createReaderTestDatabase()
     @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
     @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(
         AppSettings.KEY_SMART_RESUME, AppSettings.KEY_SMART_RESUME_MODE,
@@ -59,6 +66,9 @@ class SmartResumeReaderTest {
     @Inject lateinit var history: HistoryRepository
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+
+    @After
+    fun closeDatabase() = database.close()
 
     @Before
     fun setUp() {

@@ -3,9 +3,12 @@ package io.github.kazuji.reader
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import dagger.hilt.android.testing.UninstallModules
 import io.github.kazuji.SampleData
+import io.github.kazuji.core.MangaDatabaseModule
 import io.github.kazuji.core.cache.MemoryContentCache
 import io.github.kazuji.core.cache.SafeDeferred
 import io.github.kazuji.core.db.MangaDatabase
@@ -19,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
@@ -33,14 +37,18 @@ import javax.inject.Inject
 
 /** Hold page metadata after the history read to reproduce a slow exit-time recalculation deterministically. */
 @HiltAndroidTest
+@UninstallModules(MangaDatabaseModule::class)
 @RunWith(AndroidJUnit4::class)
 class ProgressUpdateRaceTest {
+    @BindValue @JvmField val database: MangaDatabase = createReaderTestDatabase()
     @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
     @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(AppSettings.KEY_OFFLINE_DISABLED)
     @Inject lateinit var cache: MemoryContentCache
     @Inject lateinit var history: HistoryRepository
-    @Inject lateinit var database: MangaDatabase
     @Inject lateinit var recalculate: ProgressUpdateUseCase
+
+    @After
+    fun closeDatabase() = database.close()
 
     @Before
     fun setUp() {
