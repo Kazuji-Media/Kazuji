@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.kazuji.R
 import io.github.kazuji.bookmarks.domain.BookmarksRepository
 import io.github.kazuji.core.model.getPreferredBranch
+import io.github.kazuji.core.model.isNsfw
 import io.github.kazuji.core.nav.MangaIntent
 import io.github.kazuji.core.prefs.AppSettings
 import io.github.kazuji.core.prefs.ListMode
@@ -13,7 +14,6 @@ import io.github.kazuji.core.prefs.TriStateOption
 import io.github.kazuji.core.ui.util.ReversibleAction
 import io.github.kazuji.core.util.ext.call
 import io.github.kazuji.core.util.ext.computeSize
-import io.github.kazuji.core.util.ext.onEachWhile
 import io.github.kazuji.details.data.MangaDetails
 import io.github.kazuji.details.domain.BranchComparator
 import io.github.kazuji.details.domain.DetailsInteractor
@@ -154,8 +154,15 @@ class DetailsViewModel @Inject constructor(
 
 	val relatedManga: StateFlow<List<MangaListModel>> = manga.mapLatest {
 		if (it != null && settings.isRelatedMangaEnabled) {
+			val related = relatedMangaUseCase(it).orEmpty().let { list ->
+				if (settings.isNsfwContentDisabled) {
+					list.filterNot { manga -> manga.isNsfw() }
+				} else {
+					list
+				}
+			}
 			mangaListMapper.toListModelList(
-				manga = relatedMangaUseCase(it).orEmpty(),
+				manga = related,
 				mode = ListMode.GRID,
 			)
 		} else {
@@ -239,21 +246,33 @@ class DetailsViewModel @Inject constructor(
 	}
 
 	private fun doLoad(force: Boolean) = launchLoadingJob(Dispatchers.IO) {
+		var defaultBranch: DefaultBranch? = null
 		detailsLoadUseCase.invoke(intent, force)
-			.onEachWhile {
-				if (it.allChapters.isNotEmpty()) {
+			.onEach {
+				if (it.allChapters.isEmpty()) {
+					return@onEach
+				}
+				// The first list is usually the stored one, then comes the one just loaded from the source. Pick the
+				// default branch again when the one picked from the stored list is not in the new one (the source
+				// renamed its branches), or when it was not picked from the history and the user has kept it.
+				val picked = defaultBranch
+				val current = selectedBranch.value
+				if (picked == null || current !in it.chapters || (current == picked.name && !picked.isFromHistory)) {
 					val manga = it.toManga()
-					// find default branch
 					val hist = historyRepository.getOne(manga)
-					selectedBranch.value = manga.getPreferredBranch(hist)
-					true
-				} else {
-					false
+					val branch = manga.getPreferredBranch(hist)
+					selectedBranch.value = branch
+					defaultBranch = DefaultBranch(
+						name = branch,
+						isFromHistory = hist != null && manga.findChapterById(hist.chapterId) != null,
+					)
 				}
 			}.collect {
 				mangaDetails.value = it
 			}
 	}
+
+	private class DefaultBranch(val name: String?, val isFromHistory: Boolean)
 
 	private fun getScrobbler(index: Int): Scrobbler? {
 		val info = scrobblingInfo.value.getOrNull(index)
