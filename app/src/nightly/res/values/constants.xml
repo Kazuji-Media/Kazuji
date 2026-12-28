@@ -3,5 +3,4 @@
 	<string name="account_type_sync" translatable="false">org.kazuji.nightly.sync</string>
 	<string name="sync_authority_history" translatable="false">org.koitharu.kazuji.nightly.history</string>
 	<string name="sync_authority_favourites" translatable="false">org.koitharu.kazuji.nightly.favourites</string>
-	<string name="github_updates_repo" translatable="false">joaovpimenta/Kazuji</string>
 </resources>
