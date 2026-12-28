@@ -160,6 +160,16 @@ abstract class HistoryDao : MangaQueryBuilder.ConditionCallback {
 		updatedAt = entity.updatedAt,
 	)
 
+	/** Metadata can arrive after another page was saved or the entry was deleted. Return the winning row. */
+	@Transaction
+	open suspend fun updateIfUnchanged(previous: HistoryEntity, replacement: HistoryEntity): HistoryEntity? {
+		require(previous.mangaId == replacement.mangaId)
+		val current = find(previous.mangaId)
+		if (current != previous) return current
+		update(replacement)
+		return replacement
+	}
+
 	@Transaction
 	open suspend fun upsert(entity: HistoryEntity): Boolean {
 		return if (update(entity) == 0) {

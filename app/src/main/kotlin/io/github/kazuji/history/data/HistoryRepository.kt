@@ -227,7 +227,7 @@ class HistoryRepository @Inject constructor(
 		}
 	}
 
-	private suspend fun HistoryEntity.recoverIfNeeded(manga: Manga): HistoryEntity {
+	private suspend fun HistoryEntity.recoverIfNeeded(manga: Manga): HistoryEntity? {
 		val allChapters = manga.chapters
 		// The history chapter can be in any branch: only a chapter gone from the whole list needs recovering.
 		if (manga.isLocal || allChapters.isNullOrEmpty() || allChapters.findById(chapterId) != null) {
@@ -237,9 +237,7 @@ class HistoryRepository @Inject constructor(
 		val previous = mangaRepository.findCachedChapter(manga.id, chapterId)
 		val same = previous?.let(allChapters::findSameChapter)
 		if (same != null) {
-			val newEntity = copy(chapterId = same.id)
-			db.getHistoryDao().update(newEntity)
-			return newEntity
+			return db.getHistoryDao().updateIfUnchanged(this, copy(chapterId = same.id))
 		}
 		// Otherwise guess the position from the percentage, in the branch the chapter was read in if it still exists
 		val chapters = previous?.let { manga.getChapters(it.branch) }?.takeUnless { it.isEmpty() }
@@ -254,8 +252,7 @@ class HistoryRepository @Inject constructor(
 			percent = estimateRecoveredPercent(chapters.size),
 			chaptersCount = chapters.size,
 		)
-		db.getHistoryDao().update(newEntity)
-		return newEntity
+		return db.getHistoryDao().updateIfUnchanged(this, newEntity)
 	}
 
 	private fun Manga.findRecoveryChapters(history: HistoryEntity): List<MangaChapter>? {
@@ -289,7 +286,7 @@ class HistoryRepository @Inject constructor(
 		if (chaptersCount <= 0 || newChaptersCount <= 0 || !ReadingProgress.isValid(percent)) {
 			return percent
 		}
-		return (percent * chaptersCount / newChaptersCount).coerceIn(0f, 1f)
+		return (percent * chaptersCount / newChaptersCount).coerceIn(0f, percent)
 	}
 
 	private fun HistoryWithManga.toManga() = manga.toManga(tags.toMangaTags(), null)

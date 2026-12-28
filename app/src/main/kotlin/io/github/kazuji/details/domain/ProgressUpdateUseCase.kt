@@ -1,7 +1,8 @@
 package io.github.kazuji.details.domain
 
-import androidx.room.withTransaction
 import io.github.kazuji.core.db.MangaDatabase
+import io.github.kazuji.core.db.entity.toMangaChapter
+import io.github.kazuji.core.model.findSameChapter
 import io.github.kazuji.core.model.getPreferredBranch
 import io.github.kazuji.core.model.isLocal
 import io.github.kazuji.core.os.NetworkState
@@ -37,7 +38,10 @@ class ProgressUpdateUseCase @Inject constructor(
 			seed
 		}
 		val chapter = details.findChapterById(history.chapterId)
-			?: return estimateFromCounts(manga, details, history)
+			?: database.getChaptersDao().find(manga.id, history.chapterId)?.toMangaChapter()?.let {
+				details.chapters?.findSameChapter(it)
+			}
+			?: return estimateFromCounts(details, history)
 		val chapters = details.getChapters(chapter.branch)
 		val chapterRepo = if (repo.source == chapter.source) {
 			repo
@@ -48,25 +52,19 @@ class ProgressUpdateUseCase @Inject constructor(
 		if (chaptersCount == 0) {
 			return PROGRESS_NONE
 		}
-		val chapterIndex = chapters.indexOfFirst { x -> x.id == history.chapterId }
+		val chapterIndex = chapters.indexOfFirst { x -> x.id == chapter.id }
 		val pagesCount = chapterRepo.getPages(chapter).size
 		if (pagesCount == 0) {
 			return PROGRESS_NONE
 		}
-		val pagePercent = (history.page + 1) / pagesCount.toFloat()
+		val pagePercent = (history.page.coerceIn(0, pagesCount - 1) + 1) / pagesCount.toFloat()
 		val ppc = 1f / chaptersCount
 		val result = ppc * chapterIndex + ppc * pagePercent
 		// history.chaptersCount is the chapter count at the reader's last save: smart resume relies on it
 		// to tell that the saved chapter was the latest one, so only the reader may change it.
-		if (result != history.percent) {
-			updateIfUnchanged(
-				manga = manga,
-				history = history,
-				newHistory = history.copy(
-					chapterId = chapter.id,
-					percent = result,
-				),
-			)
+		if (result != history.percent || chapter.id != history.chapterId) {
+			val updated = history.copy(chapterId = chapter.id, percent = result)
+			return database.getHistoryDao().updateIfUnchanged(history, updated)?.percent ?: PROGRESS_NONE
 		}
 		return result
 	}
@@ -83,35 +81,17 @@ class ProgressUpdateUseCase @Inject constructor(
 	 * any stored percent would clamp to 1.0 and mark the manga completed. A guess must never claim
 	 * a completion the user never reached.
 	 */
-	private suspend fun estimateFromCounts(manga: Manga, details: Manga, history: HistoryEntity): Float {
+	private suspend fun estimateFromCounts(details: Manga, history: HistoryEntity): Float {
 		val newTotal = details.getChapters(details.getPreferredBranch(null)).size
 			.takeIf { it > 0 } ?: details.chapters?.size ?: 0
 		if (newTotal == 0 || history.chaptersCount <= 0 || !ReadingProgress.isValid(history.percent)) {
 			return PROGRESS_NONE
 		}
-		val estimated = if (ReadingProgress.isCompleted(history.percent)) {
-			// Genuinely finished before the ids rotated: stay finished.
-			history.percent
-		} else {
-			// Gaining chapters legitimately lowers progress; losing them may not raise it.
-			(history.percent * history.chaptersCount / newTotal).coerceIn(0f, history.percent)
-		}
-		if (estimated != history.percent || history.chaptersCount != newTotal) {
-			updateIfUnchanged(
-				manga = manga,
-				history = history,
-				newHistory = history.copy(percent = estimated, chaptersCount = newTotal),
-			)
-		}
-		return estimated
-	}
-
-	private suspend fun updateIfUnchanged(manga: Manga, history: HistoryEntity, newHistory: HistoryEntity) {
-		database.withTransaction {
-			// Loading metadata may outlive a newer reader save. Never restore that stale snapshot.
-			if (database.getHistoryDao().find(manga.id) == history) {
-				database.getHistoryDao().update(newHistory)
-			}
-		}
+		if (newTotal <= history.chaptersCount) return history.percent
+		// With no usable chapter identity, store the new denominator alongside the fraction.
+		// A second refresh of the same list must not rescale the same ten chapters again.
+		val estimated = (history.percent * history.chaptersCount / newTotal).coerceIn(0f, history.percent)
+		val updated = history.copy(percent = estimated, chaptersCount = newTotal)
+		return database.getHistoryDao().updateIfUnchanged(history, updated)?.percent ?: PROGRESS_NONE
 	}
 }

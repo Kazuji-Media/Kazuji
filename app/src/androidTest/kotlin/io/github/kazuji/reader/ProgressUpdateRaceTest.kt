@@ -59,7 +59,7 @@ class ProgressUpdateRaceTest {
         history.addOrUpdate(fixture.manga, 30, 19, 73, 1f, force = true)
         val saved = database.getHistoryDao().find(fixture.manga.id)
         fixture.release()
-        withTimeout(30_000) { job.await() }
+        assertEquals(1f, withTimeout(30_000) { job.await() })
         assertEquals(saved, database.getHistoryDao().find(fixture.manga.id))
     }
 
@@ -87,6 +87,53 @@ class ProgressUpdateRaceTest {
         fixture.release()
         withTimeout(30_000) { job.await() }
         assertEquals(29, dao.find(fixture.manga.id)!!.chaptersCount)
+    }
+
+    @Test
+    fun historyRecoveryCannotReplaceANewerPositionOrRestoreADeletion() = runBlocking {
+        val fixture = fixture()
+        fixture.release()
+        val dao = database.getHistoryDao()
+        val original = checkNotNull(dao.find(fixture.manga.id))
+        val newer = original.copy(page = 19, percent = 1f)
+        dao.update(newer)
+        val recovered = original.copy(chapterId = 130)
+        assertEquals(newer, dao.updateIfUnchanged(original, recovered))
+        assertEquals(newer, dao.find(fixture.manga.id))
+        dao.delete(fixture.manga.id)
+        assertNull(dao.updateIfUnchanged(newer, recovered))
+        assertNull(dao.find(fixture.manga.id))
+    }
+
+    @Test
+    fun missingChapterIdDoesNotKeepNewReleasesAtOneHundredPercent() = runBlocking {
+        val fixture = fixture()
+        fixture.release()
+        val dao = database.getHistoryDao()
+        val original = checkNotNull(dao.find(fixture.manga.id))
+        dao.update(original.copy(chapterId = 999, percent = 1f, chaptersCount = 25))
+        repeat(2) {
+            assertEquals(25f / 30f, recalculate(fixture.manga), 0.000001f)
+        }
+        val saved = checkNotNull(dao.find(fixture.manga.id))
+        assertEquals(25f / 30f, saved.percent, 0.000001f)
+        assertEquals(25L, history.getOne(fixture.manga)?.chapterId)
+    }
+
+    @Test
+    fun matchingChapterUnderANewIdKeepsTheOriginalCount() = runBlocking {
+        val fixture = fixture()
+        fixture.release()
+        val chapters = checkNotNull(fixture.manga.chapters)
+        val updated = fixture.manga.copy(
+            chapters = chapters.map { it.copy(id = it.id + 100) } +
+                chapters.last().copy(id = 131, number = 31f, url = "/next"),
+        )
+        val percent = withTimeout(30_000) { recalculate(updated) }
+        val saved = checkNotNull(database.getHistoryDao().find(updated.id))
+        assertEquals(130L, saved.chapterId)
+        assertEquals(30, saved.chaptersCount)
+        assertEquals((29f + 19f / 20f) / 31f, percent, 0.000001f)
     }
 
     @Test
