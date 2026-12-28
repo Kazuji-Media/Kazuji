@@ -15,12 +15,14 @@ import io.github.kazuji.core.parser.MangaRepository
 import io.github.kazuji.core.parser.ParserMangaRepository
 import io.github.kazuji.core.prefs.AppSettings
 import io.github.kazuji.core.util.ext.mapItems
+import io.github.kazuji.core.util.ext.printStackTraceDebug
 import io.github.kazuji.core.util.ext.toInstantOrNull
 import io.github.kazuji.details.domain.ProgressUpdateUseCase
 import io.github.kazuji.list.domain.ListFilterOption
 import org.koitharu.kotatsu.parsers.config.ConfigKey
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.util.ifZero
+import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import io.github.kazuji.tracker.data.TrackEntity
 import io.github.kazuji.tracker.data.TrackLogEntity
 import io.github.kazuji.tracker.data.toTrackingLogItem
@@ -76,21 +78,41 @@ class TrackingRepository @Inject constructor(
 			.onStart { gcIfNotCalled() }
 	}
 
-	suspend fun getTracks(offset: Int, limit: Int): List<MangaTracking> {
-		return db.getTracksDao().findAll(offset = offset, limit = limit)
-			.filter { track ->
-				val manga = track.manga.toManga(emptySet(), null)
-				!isUpdateCheckingDisabled(manga)
+	suspend fun getTracks(offset: Int, limit: Int, minActivityTime: Long, staleCheckTime: Long): List<MangaTracking> {
+		// Tracks from sources with update checking disabled never get their last_check_time
+		// advanced, so they permanently sort to the front of the batch. Filtering them after
+		// the SQL LIMIT would let them occupy batch slots forever, starving the rest of the
+		// queue - page through until the requested amount of checkable tracks is collected.
+		val result = ArrayList<MangaTracking>(if (limit == Int.MAX_VALUE) 16 else limit)
+		var currentOffset = offset
+		while (result.size < limit) {
+			val window = db.getTracksDao().findAll(
+				offset = currentOffset,
+				limit = limit - result.size,
+				minActivityTime = minActivityTime,
+				staleCheckTime = staleCheckTime,
+			)
+			if (window.isEmpty()) {
+				break
 			}
-			.map {
-				MangaTracking(
-					manga = it.manga.toManga(emptySet(), null),
-					lastChapterId = it.track.lastChapterId,
-					lastCheck = it.track.lastCheckTime.toInstantOrNull(),
-					lastChapterDate = it.track.lastChapterDate.toInstantOrNull(),
-					newChapters = it.track.newChapters,
+			currentOffset += window.size
+			for (item in window) {
+				val manga = item.manga.toManga(emptySet(), null)
+				if (isUpdateCheckingDisabled(manga)) {
+					continue
+				}
+				result.add(
+					MangaTracking(
+						manga = manga,
+						lastChapterId = item.track.lastChapterId,
+						lastCheck = item.track.lastCheckTime.toInstantOrNull(),
+						lastChapterDate = item.track.lastChapterDate.toInstantOrNull(),
+						newChapters = item.track.newChapters,
+					),
 				)
 			}
+		}
+		return result
 	}
 
 	private fun isUpdateCheckingDisabled(manga: Manga): Boolean {
@@ -153,11 +175,11 @@ class TrackingRepository @Inject constructor(
 	}
 
 	suspend fun saveUpdates(updates: MangaUpdates) {
+		val hasNewChapters = updates is MangaUpdates.Success && updates.isValid && updates.isNotEmpty()
 		db.withTransaction {
 			val track = getOrCreateTrack(updates.manga.id).mergeWith(updates)
 			db.getTracksDao().upsert(track)
-			if (updates is MangaUpdates.Success && updates.isValid && updates.newChapters.isNotEmpty()) {
-				progressUpdateUseCase(updates.manga)
+			if (updates is MangaUpdates.Success && hasNewChapters) {
 				val logEntity = TrackLogEntity(
 					mangaId = updates.manga.id,
 					chapters = updates.newChapters.joinToString("\n") { x -> x.name },
@@ -165,6 +187,14 @@ class TrackingRepository @Inject constructor(
 					isUnread = true,
 				)
 				db.getTrackLogsDao().insert(logEntity)
+			}
+		}
+		if (hasNewChapters) {
+			// A page count may require a network call. A failed refresh must not roll back the check.
+			runCatchingCancellable {
+				progressUpdateUseCase(updates.manga)
+			}.onFailure {
+				it.printStackTraceDebug("TrackingRepository::saveUpdates")
 			}
 		}
 	}
@@ -207,11 +237,15 @@ class TrackingRepository @Inject constructor(
 		dao.gc()
 		val ids = dao.findAllIds().toMutableSet()
 		val size = ids.size
+		// A manga can be tracked by both history and favourites: once the history pass has
+		// handled an id, the favourites pass must not touch it - recreating the row would
+		// wipe its baseline (lastChapterId), silently resetting the track on every run.
+		val handled = HashSet<Long>(size)
 		// history
 		if (AppSettings.TRACK_HISTORY in settings.trackSources) {
 			val historyIds = db.getHistoryDao().findAllIds()
 			for (mangaId in historyIds) {
-				if (!ids.remove(mangaId)) {
+				if (handled.add(mangaId) && !ids.remove(mangaId)) {
 					dao.upsert(TrackEntity.create(mangaId))
 				}
 			}
@@ -220,7 +254,7 @@ class TrackingRepository @Inject constructor(
 		if (AppSettings.TRACK_FAVOURITES in settings.trackSources) {
 			val favoritesIds = db.getFavouritesDao().findIdsWithTrack()
 			for (mangaId in favoritesIds) {
-				if (!ids.remove(mangaId)) {
+				if (handled.add(mangaId) && !ids.remove(mangaId)) {
 					dao.upsert(TrackEntity.create(mangaId))
 				}
 			}
@@ -248,15 +282,24 @@ class TrackingRepository @Inject constructor(
 				lastError = updates.error?.toString(),
 			)
 
-			is MangaUpdates.Success -> TrackEntity(
-				mangaId = mangaId,
-				lastChapterId = updates.manga.getChapters(updates.branch).lastOrNull()?.id ?: NO_ID,
-				newChapters = if (updates.isValid) newChapters + updates.newChapters.size else 0,
-				lastCheckTime = System.currentTimeMillis(),
-				lastChapterDate = updates.lastChapterDate().ifZero { lastChapterDate },
-				lastResult = if (updates.isNotEmpty()) TrackEntity.RESULT_HAS_UPDATE else TrackEntity.RESULT_NO_UPDATE,
-				lastError = null,
-			)
+			is MangaUpdates.Success -> {
+				val chapters = updates.manga.getChapters(updates.branch)
+				TrackEntity(
+					mangaId = mangaId,
+					lastChapterId = chapters.lastOrNull()?.id ?: NO_ID,
+					// Cap at the total chapter count: the unread counter can never exceed how many
+					// chapters exist, even if a transient detection glitch tries to inflate it.
+					newChapters = if (updates.isValid) {
+						(newChapters + updates.newChapters.size).coerceIn(0, chapters.size)
+					} else {
+						0
+					},
+					lastCheckTime = System.currentTimeMillis(),
+					lastChapterDate = updates.lastChapterDate().ifZero { lastChapterDate },
+					lastResult = if (updates.isNotEmpty()) TrackEntity.RESULT_HAS_UPDATE else TrackEntity.RESULT_NO_UPDATE,
+					lastError = null,
+				)
+			}
 		}
 	}
 

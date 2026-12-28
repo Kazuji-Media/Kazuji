@@ -9,33 +9,44 @@ import androidx.preference.PreferenceManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.viewpager2.widget.ViewPager2
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import dagger.hilt.android.testing.UninstallModules
+import io.github.kazuji.R
 import io.github.kazuji.SampleData
+import io.github.kazuji.core.MangaDatabaseModule
 import io.github.kazuji.core.cache.MemoryContentCache
 import io.github.kazuji.core.cache.SafeDeferred
+import io.github.kazuji.core.db.MangaDatabase
 import io.github.kazuji.core.model.LocalMangaSource
 import io.github.kazuji.core.model.TestMangaSource
 import io.github.kazuji.core.nav.ReaderIntent
 import io.github.kazuji.core.parser.MangaDataRepository
 import io.github.kazuji.core.prefs.AppSettings
 import io.github.kazuji.core.prefs.ReaderMode
+import io.github.kazuji.core.util.ext.findCurrentViewHolder
 import io.github.kazuji.history.data.HistoryRepository
 import io.github.kazuji.reader.ui.ReaderActivity
 import io.github.kazuji.reader.ui.ReaderState
 import io.github.kazuji.reader.ui.ReaderViewModel
+import io.github.kazuji.reader.ui.pager.BasePageHolder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
@@ -46,14 +57,23 @@ import javax.inject.Inject
 
 /** Exercise the actual Activity/ViewModel/history path with cached metadata and local test images. */
 @HiltAndroidTest
+@UninstallModules(MangaDatabaseModule::class)
 @RunWith(AndroidJUnit4::class)
 class SmartResumeReaderTest {
-    @get:Rule val hiltRule = HiltAndroidRule(this)
+    @BindValue @JvmField val database: MangaDatabase = createReaderTestDatabase()
+    @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(
+        AppSettings.KEY_SMART_RESUME, AppSettings.KEY_SMART_RESUME_MODE,
+        AppSettings.KEY_SMART_RESUME_PERCENTAGE, AppSettings.KEY_SMART_RESUME_WAIT,
+    )
     @Inject lateinit var cache: MemoryContentCache
     @Inject lateinit var data: MangaDataRepository
     @Inject lateinit var history: HistoryRepository
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+
+    @After
+    fun closeDatabase() = database.close()
 
     @Before
     fun setUp() {
@@ -113,6 +133,52 @@ class SmartResumeReaderTest {
     }
 
     @Test
+    fun renumberedChapterWithoutASuccessorKeepsItsPageAndHistory() = runBlocking {
+        setWaiting()
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
+        val refreshed = fixture.saved.copy(
+            chapters = checkNotNull(fixture.saved.chapters).map { it.copy(id = it.id + 100) },
+        )
+        launch(fixture).use { scenario ->
+            val model = model(scenario)
+            withTimeout(30_000) { model.readerMode.first { it != null } }
+            fixture.update.complete(Result.success(refreshed))
+            awaitChapter(model, 129)
+            assertEquals(13, model.readingState.value?.page)
+            val saved = checkNotNull(history.getOne(refreshed))
+            assertEquals(129L, saved.chapterId)
+            assertEquals(13, saved.page)
+            assertTrue(saved.percent in 0.99f..1f)
+        }
+    }
+
+    @Test
+    fun timeoutResumesSavedChapterAndIgnoresLateSuccessor() = runBlocking {
+        setWaiting()
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
+        launch(fixture).use { scenario ->
+            val model = model(scenario)
+            awaitChapter(model, 29)
+            assertEquals(13, model.readingState.value?.page)
+            fixture.update.complete(Result.success(fixture.updated))
+            withTimeout(30_000) { model.mangaDetails.first { it?.isLoaded == true } }
+            assertEquals(29L, model.readingState.value?.chapterId)
+        }
+    }
+
+    @Test
+    fun timeoutUsesChapterListStoredMeanwhile() = runBlocking {
+        setWaiting()
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
+        launch(fixture).use { scenario ->
+            val model = model(scenario)
+            withTimeout(30_000) { model.readerMode.first { it != null } }
+            data.storeManga(fixture.updated, replaceExisting = true)
+            awaitChapter(model, 30)
+        }
+    }
+
+    @Test
     fun failedUpdateReleasesSavedChapter() = runBlocking {
         setWaiting()
         val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = false, deferUpdate = true)
@@ -128,12 +194,30 @@ class SmartResumeReaderTest {
     @Test
     fun explicitPositionAndActivityRecreationStayExact() = runBlocking {
         val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = true)
-        launch(fixture, ReaderState(29, 13, 0)).use { scenario ->
+        val requested = ReaderState(29, 13, 0)
+        launch(fixture, requested).use { scenario ->
             awaitChapter(model(scenario), 29)
             scenario.recreate()
-            val model = model(scenario)
-            awaitChapter(model, 29)
-            assertEquals(13, model.readingState.value?.page)
+            assertPagerPosition(scenario, requested)
+            if (InstrumentationRegistry.getArguments().getString("captureReader") == "1") {
+                delay(1500)
+                assertPagerPosition(scenario, requested)
+                screenshot("smart-resume-recreated")
+            }
+        }
+    }
+
+    @Test
+    fun prependingAPreviousChapterKeepsTheVisiblePageAcrossRecreation() = runBlocking {
+        val fixture = fixture(ReaderMode.STANDARD, cachedSuccessor = true)
+        val requested = ReaderState(29, 0, 0)
+        launch(fixture, requested).use { scenario ->
+            withTimeout(30_000) {
+                model(scenario).content.first { it.pages.firstOrNull()?.chapterId == 28L }
+            }
+            assertPagerPosition(scenario, requested)
+            scenario.recreate()
+            assertPagerPosition(scenario, requested)
         }
     }
 
@@ -210,6 +294,28 @@ class SmartResumeReaderTest {
                 state?.chapterId == id && content.pages.any { it.chapterId == id }
             }.first { it }
         }
+    }
+
+    private suspend fun assertPagerPosition(scenario: ActivityScenario<ReaderActivity>, expected: ReaderState) {
+        val model = model(scenario)
+        var visible: ReaderState? = null
+        withTimeoutOrNull(10_000) {
+            do {
+                delay(50)
+                scenario.onActivity { activity ->
+                    val pager = activity.findViewById<ViewPager2>(R.id.pager)
+                    visible = if (pager != null && pager.isLaidOut && !pager.isLayoutRequested &&
+                        pager.scrollState == ViewPager2.SCROLL_STATE_IDLE &&
+                        pager.adapter?.itemCount == model.content.value.pages.size
+                    ) {
+                        val page = (pager.findCurrentViewHolder() as? BasePageHolder<*>)?.boundData
+                        page?.let { ReaderState(it.chapterId, it.index, 0) }
+                    } else null
+                }
+            } while (visible != expected || model.readingState.value != expected)
+        }
+        assertEquals("Visible pager selection", expected, visible)
+        assertEquals("Saved reader selection", expected, model.readingState.value)
     }
 
     private fun screenshot(name: String) {

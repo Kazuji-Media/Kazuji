@@ -1,8 +1,11 @@
 package io.github.kazuji.reader.domain
 
 import io.github.kazuji.core.model.MangaHistory
+import io.github.kazuji.core.model.findSameChapter
 import io.github.kazuji.core.prefs.ChapterCompletionMode
 import io.github.kazuji.reader.ui.ReaderState
+import org.koitharu.kotatsu.parsers.model.MangaChapter
+import org.koitharu.kotatsu.parsers.util.findById
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 
 internal data class ChapterCompletionRule(
@@ -21,6 +24,9 @@ internal data class ChapterCompletionRule(
     }
 }
 
+internal fun List<MangaChapter>.findResumeChapter(original: MangaChapter): MangaChapter? =
+    findById(original.id) ?: findSameChapter(original)
+
 /** One decision per reader opening, using history captured before any startup writes or recovery. */
 internal class SmartResumeResolver(
     private val originalState: ReaderState,
@@ -34,11 +40,12 @@ internal class SmartResumeResolver(
         branchChapterIds: List<Long>,
         savedPageCount: Int,
         updatesFinished: Boolean,
+        chapterId: Long = originalState.chapterId,
         loadNext: suspend (Long) -> Boolean,
     ): ReaderState? {
         resolvedState?.let { return it }
         val saved = history
-        val index = branchChapterIds.indexOf(originalState.chapterId)
+        val index = branchChapterIds.indexOf(chapterId)
         val candidate = saved != null && saved.chapterId == originalState.chapterId &&
             saved.chaptersCount > 0 && index == saved.chaptersCount - 1 &&
             rule.isCompleted(saved.page, savedPageCount)

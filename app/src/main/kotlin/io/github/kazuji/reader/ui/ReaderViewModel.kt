@@ -44,15 +44,22 @@ import io.github.kazuji.reader.domain.ChaptersLoader
 import io.github.kazuji.reader.domain.ChapterCompletionRule
 import io.github.kazuji.reader.domain.SmartResumeResolver
 import io.github.kazuji.reader.domain.DetectReaderModeUseCase
+import io.github.kazuji.reader.domain.findResumeChapter
 import io.github.kazuji.reader.domain.PageLoader
+import io.github.kazuji.reader.domain.nextChapterPrefetchPages
 import io.github.kazuji.reader.ui.config.ReaderSettings
+import io.github.kazuji.reader.ui.pager.ReaderPage
 import io.github.kazuji.reader.ui.pager.ReaderUiState
+import io.github.kazuji.reader.ui.pager.visibleRangeOf
 import io.github.kazuji.scrobbling.discord.ui.DiscordRpc
 import io.github.kazuji.stats.domain.StatsCollector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -69,8 +76,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.koitharu.kotatsu.parsers.model.ContentRating
 import org.koitharu.kotatsu.parsers.model.Manga
+import org.koitharu.kotatsu.parsers.model.MangaChapter
 import org.koitharu.kotatsu.parsers.model.MangaPage
 import org.koitharu.kotatsu.parsers.util.ifNullOrEmpty
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
@@ -80,6 +91,7 @@ import javax.inject.Inject
 
 private const val BOUNDS_PAGE_OFFSET = 2
 private const val PREFETCH_LIMIT = 10
+private const val SMART_RESUME_TIMEOUT_MS = 15_000L
 
 @HiltViewModel
 class ReaderViewModel @Inject constructor(
@@ -345,16 +357,25 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Pages are passed as pages, not positions, and matched by chapter and page index: the adapter applies
+     * [content] asynchronously, so its positions can refer to an older list. After a previous chapter is prepended, a stale position would
+     * otherwise resolve to the start of that previous chapter and be saved as the reading progress.
+     */
     @MainThread
-    fun onCurrentPageChanged(lowerPos: Int, upperPos: Int) {
+    fun onCurrentPageChanged(lowerPage: ReaderPage?, upperPage: ReaderPage?) {
+        if (lowerPage == null || upperPage == null) {
+            return
+        }
         val prevJob = stateChangeJob
-        val pages = content.value.pages // capture immediately
         stateChangeJob = launchJob(Dispatchers.IO) {
             prevJob?.cancelAndJoin()
             loadingJob?.join()
-            if (pages.size != content.value.pages.size) {
-                return@launchJob // TODO
-            }
+            val pages = content.value.pages
+            val visibleRange = pages.visibleRangeOf(lowerPage, upperPage)
+                ?: return@launchJob // page is no longer loaded
+            val lowerPos = visibleRange.first
+            val upperPos = visibleRange.last
             val centerPos = (lowerPos + upperPos) / 2
             pages.getOrNull(centerPos)?.let { page ->
                 val oldChapterId = readingState.value?.chapterId
@@ -461,94 +482,154 @@ class ReaderViewModel @Inject constructor(
             var loadedDetails: MangaDetails? = null
             var initialStart: InitialReaderStart? = null
             var resumeResolver: SmartResumeResolver? = null
+            var startChapter: MangaChapter? = null
             var deferredDetails: MangaDetails? = null
             var savedPageCount = 0
-            try {
-                detailsLoadUseCase(intent, force = false)
-                    .collect { details ->
-                        loadedDetails = details
-                        if (mangaDetails.value == null) {
-                            mangaDetails.value = details
-                        }
-                        val currentChapterId = readingState.value?.chapterId
-                        val wasCurrentChapterLocal = currentChapterId?.let {
-                            chaptersLoader.peekChapter(it)?.source == LocalMangaSource
-                        } ?: false
+            var resumeTimer: Job? = null
+            // Serializes the start decision between the details flow and the update timeout
+            val resumeLock = Mutex()
+
+            // Releases a start held back for updated details. Without them (timeout or failed update), the details
+            // screen may have stored a newer chapter list meanwhile: decide on that one before the saved position.
+            suspend fun releaseDeferredStart(useStoredChapters: Boolean, timedOut: Boolean) {
+                val deferred = deferredDetails ?: return
+                val resolver = resumeResolver ?: return
+                val chapter = startChapter ?: return
+                if (readingState.value != null) return
+                var details = deferred
+                var state: ReaderState? = null
+                if (useStoredChapters) {
+                    val stored = runCatchingCancellable {
+                        dataRepository.findMangaById(deferred.id, withChapters = true)?.chapters
+                    }.getOrNull()
+                    if (!stored.isNullOrEmpty()) {
+                        details = deferred.withChapters(stored)
                         chaptersLoader.init(details)
-                        val isCurrentChapterLocal = currentChapterId?.let {
-                            chaptersLoader.peekChapter(it)?.source == LocalMangaSource
-                        } ?: false
-                        val manga = details.toManga()
-                        // obtain state
-                        if (readingState.value == null) {
-                            val start = initialStart ?: getStateFromIntent(manga)?.also { initialStart = it }
-                                ?: return@collect
-                            val chapter = chaptersLoader.peekChapter(start.state.chapterId) ?: return@collect
-                            if (resumeResolver == null) {
-                                val mode = runCatchingCancellable {
-                                    detectReaderModeUseCase(manga, start.state)
-                                }.getOrDefault(settings.defaultReaderMode)
-                                selectedBranch.value = chapter.branch
-                                readerMode.value = mode
-                                try {
-                                    check(chaptersLoader.loadSingleChapter(start.state.chapterId)) {
-                                        "Chapter contains no pages"
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Throwable) {
-                                    exception = e.mergeWith(exception)
-                                    return@collect
-                                }
-                                savedPageCount = chaptersLoader.getPagesCount(start.state.chapterId)
-                                resumeResolver = SmartResumeResolver(
-                                    start.state,
-                                    start.history.takeIf { smartResumeEnabled },
-                                    completionRule,
-                                    waitForUpdates,
-                                )
-                            }
-                            deferredDetails = details
-                            val newState = resumeResolver?.resolve(
-                                branchChapterIds = details.chapters[chapter.branch].orEmpty().map { it.id },
-                                savedPageCount = savedPageCount,
-                                updatesFinished = details.isLoaded,
-                                loadNext = { chaptersLoader.loadSingleChapter(it, keepCurrentOnEmpty = true) },
-                            ) ?: return@collect
-                            readingState.value = newState
-                            deferredDetails = null
-                        } else if (!wasCurrentChapterLocal && isCurrentChapterLocal) {
-                            readingState.value?.let {
-                                runCatchingCancellable {
-                                    chaptersLoader.loadSingleChapter(it.chapterId)
-                                }.onFailure { e ->
-                                    exception = e.mergeWith(exception)
-                                }
-                            }
+                        state = resolver.resolveIn(details, chapter, savedPageCount, updatesFinished = true)
+                        if (state?.chapterId == chapter.id) {
+                            // Staying: the list the reader started from surely knows the chapter's id
+                            details = deferred
+                            chaptersLoader.init(details)
                         }
-                        publishReaderContent(details)
                     }
+                }
+                if (state == null) {
+                    details = deferred
+                    chaptersLoader.init(details)
+                    state = if (useStoredChapters) {
+                        resolver.fallback()
+                    } else {
+                        resolver.resolveIn(details, chapter, savedPageCount, updatesFinished = true)
+                    } ?: resolver.fallback()
+                }
+                applyStartState(state)
+                deferredDetails = null
+                publishReaderContent(details, chapter)
+                if (timedOut) {
+                    onShowToast.call(R.string.smart_resume_update_timeout)
+                }
+            }
+
+            try {
+                coroutineScope {
+                    try {
+                        detailsLoadUseCase(intent, force = false)
+                            .collect { details ->
+                                resumeLock.withLock {
+                                    loadedDetails = details
+                                    if (mangaDetails.value == null) {
+                                        mangaDetails.value = details
+                                    }
+                                    val currentChapterId = readingState.value?.chapterId
+                                    val priorChapter = currentChapterId?.let(chaptersLoader::peekChapter) ?: startChapter
+                                    val wasCurrentChapterLocal = priorChapter?.source == LocalMangaSource
+                                    chaptersLoader.init(details)
+                                    val isCurrentChapterLocal = currentChapterId?.let {
+                                        chaptersLoader.peekChapter(it)?.source == LocalMangaSource
+                                    } ?: false
+                                    val manga = details.toManga()
+                                    // obtain state
+                                    if (readingState.value == null) {
+                                        val start = initialStart
+                                            ?: getStateFromIntent(manga)?.also { initialStart = it }
+                                            ?: return@collect
+                                        // Kept from the first list: a newer one may know the chapter under another id
+                                        val chapter = startChapter
+                                            ?: chaptersLoader.peekChapter(start.state.chapterId)
+                                            ?: return@collect
+                                        if (resumeResolver == null) {
+                                            val mode = runCatchingCancellable {
+                                                detectReaderModeUseCase(manga, start.state)
+                                            }.getOrDefault(settings.defaultReaderMode)
+                                            selectedBranch.value = chapter.branch
+                                            readerMode.value = mode
+                                            try {
+                                                check(chaptersLoader.loadSingleChapter(start.state.chapterId)) {
+                                                    "Chapter contains no pages"
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Throwable) {
+                                                exception = e.mergeWith(exception)
+                                                return@collect
+                                            }
+                                            savedPageCount = chaptersLoader.getPagesCount(start.state.chapterId)
+                                            startChapter = chapter
+                                            resumeResolver = SmartResumeResolver(
+                                                start.state,
+                                                start.history.takeIf { smartResumeEnabled },
+                                                completionRule,
+                                                waitForUpdates,
+                                            )
+                                        }
+                                        deferredDetails = details
+                                        val newState = resumeResolver?.resolveIn(
+                                            details = details,
+                                            startChapter = chapter,
+                                            savedPageCount = savedPageCount,
+                                            updatesFinished = details.isLoaded,
+                                        )
+                                        if (newState == null) {
+                                            // Only a finished, previously latest chapter waits, up to the timeout
+                                            if (resumeTimer == null) {
+                                                resumeTimer = this@coroutineScope.launch(Dispatchers.IO) {
+                                                    delay(SMART_RESUME_TIMEOUT_MS)
+                                                    resumeLock.withLock {
+                                                        releaseDeferredStart(useStoredChapters = true, timedOut = true)
+                                                    }
+                                                }
+                                            }
+                                            return@collect
+                                        }
+                                        applyStartState(newState)
+                                        deferredDetails = null
+                                    } else if (!wasCurrentChapterLocal && isCurrentChapterLocal) {
+                                        readingState.value?.let {
+                                            runCatchingCancellable {
+                                                chaptersLoader.loadSingleChapter(it.chapterId)
+                                            }.onFailure { e ->
+                                                exception = e.mergeWith(exception)
+                                            }
+                                        }
+                                    }
+                                    publishReaderContent(details, priorChapter)
+                                }
+                            }
+                    } finally {
+                        // Not while the timeout is releasing the start: let it finish first
+                        withContext(NonCancellable) {
+                            resumeLock.withLock { resumeTimer?.cancel() }
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 exception = e.mergeWith(exception)
             }
             // A details flow may finish (or fail) without an isLoaded result. Release a deferred resume.
-            val deferred = deferredDetails
-            val resolver = resumeResolver
-            if (readingState.value == null && deferred != null && resolver != null) {
-                chaptersLoader.init(deferred)
-                readingState.value = if (exception != null) {
-                    resolver.fallback()
-                } else {
-                    resolver.resolve(
-                        branchChapterIds = deferred.chapters[selectedBranch.value].orEmpty().map { it.id },
-                        savedPageCount = savedPageCount,
-                        updatesFinished = true,
-                        loadNext = { chaptersLoader.loadSingleChapter(it, keepCurrentOnEmpty = true) },
-                    )
-                }
-                publishReaderContent(deferred)
+            resumeLock.withLock {
+                releaseDeferredStart(useStoredChapters = exception != null, timedOut = false)
             }
             if (readingState.value == null) {
                 val loadedManga = loadedDetails // for smart cast
@@ -580,7 +661,49 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    private suspend fun publishReaderContent(details: MangaDetails) {
+    private suspend fun SmartResumeResolver.resolveIn(
+        details: MangaDetails,
+        startChapter: MangaChapter,
+        savedPageCount: Int,
+        updatesFinished: Boolean,
+    ): ReaderState? {
+        val current = details.allChapters.findResumeChapter(startChapter)
+        return resolve(
+            branchChapterIds = current?.let { c -> details.chapters[c.branch].orEmpty().map { it.id } }.orEmpty(),
+            savedPageCount = savedPageCount,
+            updatesFinished = updatesFinished,
+            chapterId = current?.id ?: startChapter.id,
+            loadNext = { chaptersLoader.loadSingleChapter(it, keepCurrentOnEmpty = true) },
+        )
+    }
+
+    private fun applyStartState(state: ReaderState) {
+        // The next chapter is in the branch the opened chapter is in now, which a source rename may have changed
+        chaptersLoader.peekChapter(state.chapterId)?.let { selectedBranch.value = it.branch }
+        readingState.value = state
+    }
+
+    private suspend fun publishReaderContent(details: MangaDetails, priorChapter: MangaChapter?) {
+        val state = readingState.value ?: return
+        val current = chaptersLoader.peekChapter(state.chapterId)
+        if (current != null) {
+            selectedBranch.value = current.branch
+        } else if (priorChapter?.id == state.chapterId) {
+            // A refresh can rotate ids even when no successor is available. Match the open pages
+            // to the fresh list before computing progress or writing the saved chapter back.
+            val replacement = details.allChapters.findResumeChapter(priorChapter)
+            if (replacement == null || !chaptersLoader.rebindPages(state.chapterId, replacement.id)) {
+                // An incomplete response must not replace the user's last usable position.
+                mangaDetails.value?.let { chaptersLoader.init(it) }
+                notifyStateChanged()
+                content.value = ReaderContent(chaptersLoader.snapshot(), readingState.value)
+                return
+            }
+            selectedBranch.value = replacement.branch
+            readingState.update { if (it?.chapterId == state.chapterId) it.copy(chapterId = replacement.id) else it }
+        } else {
+            return
+        }
         mangaDetails.value = details.filterChapters(selectedBranch.value)
         if (!isIncognitoMode.firstNotNull()) {
             readingState.value?.let {
@@ -596,8 +719,15 @@ class ReaderViewModel @Inject constructor(
         val prevJob = loadingJob
         loadingJob = launchLoadingJob(Dispatchers.IO) {
             prevJob?.join()
-            chaptersLoader.loadPrevNextChapter(mangaDetails.requireValue(), currentId, isNext)
-            content.value = ReaderContent(chaptersLoader.snapshot(), null)
+            val appended = chaptersLoader.loadPrevNextChapter(mangaDetails.requireValue(), currentId, isNext)
+            val pages = chaptersLoader.snapshot()
+            content.value = ReaderContent(pages, null)
+            if (appended && isNext && pageLoader.isPrefetchApplicable()) {
+                val prefetchPages = pages.nextChapterPrefetchPages(currentId, PREFETCH_LIMIT)
+                if (prefetchPages.isNotEmpty()) {
+                    pageLoader.prefetch(prefetchPages)
+                }
+            }
         }
     }
 
@@ -640,10 +770,10 @@ class ReaderViewModel @Inject constructor(
         val chaptersCount = chapters.size
         val chapterIndex = chapters.indexOfFirst { x -> x.id == chapterId }
         val pagesCount = chaptersLoader.getPagesCount(chapterId)
-        if (chaptersCount == 0 || pagesCount == 0) {
+        if (chapterIndex < 0 || pagesCount == 0) {
             return PROGRESS_NONE
         }
-        val pagePercent = (pageIndex + 1) / pagesCount.toFloat()
+        val pagePercent = (pageIndex.coerceIn(0, pagesCount - 1) + 1) / pagesCount.toFloat()
         val ppc = 1f / chaptersCount
         return ppc * chapterIndex + ppc * pagePercent
     }

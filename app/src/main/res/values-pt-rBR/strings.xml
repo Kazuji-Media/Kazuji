@@ -705,6 +705,8 @@
     <string name="popular_in_hour">Popular no momento</string>
     <string name="updated_long_ago">Atualizado há muito tempo</string>
     <string name="downloads_background">Baixando em segundo plano</string>
+    <string name="smart_resume_update_timeout">A verificação de novos capítulos demorou demais.</string>
+    <string name="content_type_book">Livro</string>
     <string name="content_type_novel">Novel</string>
     <string name="content_type_manhua">Manhua</string>
     <string name="content_type_manhwa">Manhwa</string>

@@ -39,8 +39,11 @@ class ChaptersLoader @Inject constructor(
 		val index = if (isNext) chapters.indexOfFirst(predicate) else chapters.indexOfLast(predicate)
 		if (index == -1) return false
 		val newChapter = chapters.getOrNull(if (isNext) index + 1 else index - 1) ?: return false
+		if (mutex.withLock { newChapter.id in chapterPages }) return false
 		val newPages = loadChapter(newChapter.id)
-		mutex.withLock {
+		if (newPages.isEmpty()) return false
+		return mutex.withLock {
+			if (newChapter.id in chapterPages) return@withLock false
 			if (chapterPages.chaptersSize > 1) {
 				// trim pages
 				if (chapterPages.size > PAGES_TRIM_THRESHOLD) {
@@ -57,7 +60,6 @@ class ChaptersLoader @Inject constructor(
 				chapterPages.addFirst(newChapter.id, newPages)
 			}
 		}
-		return true
 	}
 
 	suspend fun loadSingleChapter(chapterId: Long, keepCurrentOnEmpty: Boolean = false): Boolean {
@@ -71,6 +73,15 @@ class ChaptersLoader @Inject constructor(
 	}
 
 	fun peekChapter(chapterId: Long): MangaChapter? = chapters[chapterId]
+
+	/** Keep the open pages across an id change. Adjacent chapters belong to the previous list. */
+	suspend fun rebindPages(oldId: Long, newId: Long): Boolean = mutex.withLock {
+		if (chapters[newId] == null) return@withLock false
+		val pages = chapterPages.subList(oldId).map { it.copy(chapterId = newId) }
+		if (pages.isEmpty()) return@withLock false
+		chapterPages.clear()
+		chapterPages.addLast(newId, pages)
+	}
 
 	fun hasPages(chapterId: Long): Boolean {
 		return chapterId in chapterPages

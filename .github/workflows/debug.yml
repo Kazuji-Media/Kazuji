@@ -29,10 +29,12 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Build debug APK
+      - name: Test and build debug APKs
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: ./gradlew assembleDebug --stacktrace --info --no-build-cache --no-configuration-cache
+        run: |
+          ./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug \
+            --stacktrace --no-build-cache --no-configuration-cache
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -41,15 +43,17 @@ jobs:
           name: pr-debug-ephemeral-do-not-upgrade
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
+          overwrite: true
 
       - name: Comment PR with artifact link
-        if: success() && github.event_name == 'pull_request'
+        # Fork pull requests have read-only tokens.
+        if: success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v7
         with:
           script: |
-            const runUrl = `https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}`;
+            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const comment = `PR-only debug APK compiled. Its signing key is **ephemeral** and this APK cannot update Kazuji Dev.\n\nArtifact (CI inspection only): [pr-debug-ephemeral-do-not-upgrade](${runUrl})`;
-            github.rest.issues.createComment({
+            await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,

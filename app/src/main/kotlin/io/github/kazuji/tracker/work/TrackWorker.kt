@@ -47,6 +47,7 @@ import io.github.kazuji.core.util.ext.trySetForeground
 import io.github.kazuji.download.ui.worker.DownloadTask
 import io.github.kazuji.download.ui.worker.DownloadWorker
 import io.github.kazuji.local.data.LocalMangaRepository
+import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import org.koitharu.kotatsu.parsers.util.toIntUp
 import io.github.kazuji.settings.work.PeriodicWorkScheduler
@@ -56,6 +57,7 @@ import io.github.kazuji.tracker.domain.model.MangaTracking
 import io.github.kazuji.tracker.domain.model.MangaUpdates
 import io.github.kazuji.tracker.work.TrackerNotificationHelper.NotificationInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
@@ -90,9 +92,13 @@ class TrackWorker @AssistedInject constructor(
 
 	override suspend fun doWork(): Result {
 		notificationHelper.updateChannels()
-		val isForeground = trySetForeground()
+		trySetForeground()
+		// Full run when manually triggered (TAG_ONESHOT), regardless of whether the
+		// foreground service promotion succeeded - Android may refuse the promotion
+		// on certain OEMs, but the user explicitly asked for an immediate full check.
+		val isFullRun = TAG_ONESHOT in tags
 		return try {
-			doWorkImpl(isFullRun = isForeground && TAG_ONESHOT in tags)
+			doWorkImpl(isFullRun = isFullRun)
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Throwable) {
@@ -128,21 +134,22 @@ class TrackWorker @AssistedInject constructor(
 	@CheckResult
 	private suspend fun checkUpdatesAsync(tracks: List<MangaTracking>): List<NotificationInfo> {
 		val semaphore = Semaphore(MAX_PARALLELISM)
+		val sourceLimits = HashMap<MangaSource, Semaphore>()
 		return channelFlow {
 			for (track in tracks) {
-				launch {
-					semaphore.withPermit {
-						send(
+				val sourceLimit = sourceLimits.getOrPut(track.manga.source) { Semaphore(MAX_PER_SOURCE_PARALLELISM) }
+				launch(Dispatchers.IO) {
+					// A queue for one source must leave the global slots free for the others.
+					val result = sourceLimit.withPermit {
+						semaphore.withPermit {
 							runCatchingCancellable {
-								checkNewChaptersUseCase.invoke(track)
+								checkNewChaptersUseCase(track)
 							}.getOrElse { error ->
-								MangaUpdates.Failure(
-									manga = track.manga,
-									error = error,
-								)
-							},
-						)
+								MangaUpdates.Failure(track.manga, error)
+							}
+						}
 					}
+					send(result)
 				}
 			}
 		}.onEachIndexed { index, it ->
@@ -340,6 +347,7 @@ class TrackWorker @AssistedInject constructor(
 		const val TAG = "tracking"
 		const val TAG_ONESHOT = "tracking_oneshot"
 		const val MAX_PARALLELISM = 6
+		const val MAX_PER_SOURCE_PARALLELISM = 2
 		val BATCH_SIZE = if (BuildConfig.DEBUG) 20 else 46
 		const val SETTINGS_ACTION_CODE = 5
 	}

@@ -42,7 +42,7 @@ import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.koitharu.kotatsu.parsers.model.Manga
-import org.koitharu.kotatsu.parsers.model.MangaParserSource
+import org.koitharu.kotatsu.parsers.model.ParserMangaSource
 import org.koitharu.kotatsu.parsers.model.MangaSource
 import org.koitharu.kotatsu.parsers.util.runCatchingCancellable
 import java.util.Locale
@@ -212,7 +212,7 @@ class SearchViewModel @Inject constructor(
 		},
 		onFailure = { error ->
 			error.printStackTraceDebug("SearchViewModel::searchSource", source.toString())
-			if (source is MangaParserSource && source.isBroken) {
+			if (source is ParserMangaSource && source.isBroken) {
 				null
 			} else {
 				SearchResultsListModel(0, source, null, null, emptyList(), error)
@@ -326,7 +326,7 @@ class SearchViewModel @Inject constructor(
 
 	private fun MangaSource.priority(): Int {
 		var res = 0
-		if (this is MangaParserSource) {
+		if (this is ParserMangaSource) {
 			if (locale.toLocale() == Locale.getDefault()) res += 2
 		}
 		return res

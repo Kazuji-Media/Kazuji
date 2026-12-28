@@ -2,10 +2,10 @@ package io.github.kazuji.mihon.model
 
 import io.github.kazuji.mihon.parsers.model.ContentSource
 import io.github.kazuji.mihon.parsers.model.ContentType
-import org.koitharu.kotatsu.parsers.model.MangaParserSource
+import org.koitharu.kotatsu.parsers.model.ParserMangaSource
 
 data class KotatsuParserSource(
-    val mangaSource: MangaParserSource
+    val mangaSource: ParserMangaSource
 ) : ContentSource {
     override val name: String get() = mangaSource.name
     override val locale: String get() = mangaSource.locale
@@ -16,7 +16,8 @@ data class KotatsuParserSource(
         org.koitharu.kotatsu.parsers.model.ContentType.OTHER -> ContentType.OTHER
         org.koitharu.kotatsu.parsers.model.ContentType.MANHWA -> ContentType.MANHWA
         org.koitharu.kotatsu.parsers.model.ContentType.MANHUA -> ContentType.MANHUA
-        org.koitharu.kotatsu.parsers.model.ContentType.NOVEL -> ContentType.NOVEL
+        org.koitharu.kotatsu.parsers.model.ContentType.NOVEL,
+        org.koitharu.kotatsu.parsers.model.ContentType.BOOK -> ContentType.NOVEL
         org.koitharu.kotatsu.parsers.model.ContentType.ONE_SHOT -> ContentType.ONE_SHOT
         org.koitharu.kotatsu.parsers.model.ContentType.DOUJINSHI -> ContentType.DOUJINSHI
         org.koitharu.kotatsu.parsers.model.ContentType.IMAGE_SET -> ContentType.IMAGE_SET

@@ -21,6 +21,7 @@ class AppValidator @Inject constructor(
 	}
 
 	private companion object {
-		private const val CERT_SHA256 = "ef48b22ef2c54045531f6e7600c27ec3d03b71221e0b05ffb68e3357cf8e4d40"
+		// Kazuji stable signer, also published in the site's Digital Asset Links.
+		private const val CERT_SHA256 = "cf85061081c31b702753d7bbf20c634a29c5c758394c8b852a93922234bd5e9c"
 	}
 }

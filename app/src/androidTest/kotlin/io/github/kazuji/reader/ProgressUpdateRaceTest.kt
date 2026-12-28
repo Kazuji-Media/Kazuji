@@ -3,9 +3,12 @@ package io.github.kazuji.reader
 import androidx.preference.PreferenceManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import dagger.hilt.android.testing.UninstallModules
 import io.github.kazuji.SampleData
+import io.github.kazuji.core.MangaDatabaseModule
 import io.github.kazuji.core.cache.MemoryContentCache
 import io.github.kazuji.core.cache.SafeDeferred
 import io.github.kazuji.core.db.MangaDatabase
@@ -19,11 +22,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import org.koitharu.kotatsu.parsers.model.Manga
 import org.koitharu.kotatsu.parsers.model.MangaChapter
@@ -32,13 +37,18 @@ import javax.inject.Inject
 
 /** Hold page metadata after the history read to reproduce a slow exit-time recalculation deterministically. */
 @HiltAndroidTest
+@UninstallModules(MangaDatabaseModule::class)
 @RunWith(AndroidJUnit4::class)
 class ProgressUpdateRaceTest {
-    @get:Rule val hiltRule = HiltAndroidRule(this)
+    @BindValue @JvmField val database: MangaDatabase = createReaderTestDatabase()
+    @get:Rule(order = 0) val hiltRule = HiltAndroidRule(this)
+    @get:Rule(order = 1) val preferences: TestRule = ReaderPreferencesRule(AppSettings.KEY_OFFLINE_DISABLED)
     @Inject lateinit var cache: MemoryContentCache
     @Inject lateinit var history: HistoryRepository
-    @Inject lateinit var database: MangaDatabase
     @Inject lateinit var recalculate: ProgressUpdateUseCase
+
+    @After
+    fun closeDatabase() = database.close()
 
     @Before
     fun setUp() {
@@ -57,7 +67,7 @@ class ProgressUpdateRaceTest {
         history.addOrUpdate(fixture.manga, 30, 19, 73, 1f, force = true)
         val saved = database.getHistoryDao().find(fixture.manga.id)
         fixture.release()
-        withTimeout(30_000) { job.await() }
+        assertEquals(1f, withTimeout(30_000) { job.await() })
         assertEquals(saved, database.getHistoryDao().find(fixture.manga.id))
     }
 
@@ -72,6 +82,66 @@ class ProgressUpdateRaceTest {
         assertEquals(18, saved.page)
         assertEquals(1f - 1f / 600f, result, 0.000001f)
         assertEquals(result, saved.percent)
+    }
+
+    @Test
+    fun recalculationKeepsChaptersCountForSmartResume() = runBlocking {
+        val fixture = fixture()
+        val dao = database.getHistoryDao()
+        // read while the source had 29 chapters; chapter 30 has been released since
+        dao.update(dao.find(fixture.manga.id)!!.copy(chaptersCount = 29))
+        val job = async(Dispatchers.IO) { recalculate(fixture.manga) }
+        withTimeout(30_000) { fixture.started.await() }
+        fixture.release()
+        withTimeout(30_000) { job.await() }
+        assertEquals(29, dao.find(fixture.manga.id)!!.chaptersCount)
+    }
+
+    @Test
+    fun historyRecoveryCannotReplaceANewerPositionOrRestoreADeletion() = runBlocking {
+        val fixture = fixture()
+        fixture.release()
+        val dao = database.getHistoryDao()
+        val original = checkNotNull(dao.find(fixture.manga.id))
+        val newer = original.copy(page = 19, percent = 1f)
+        dao.update(newer)
+        val recovered = original.copy(chapterId = 130)
+        assertEquals(newer, dao.updateIfUnchanged(original, recovered))
+        assertEquals(newer, dao.find(fixture.manga.id))
+        dao.delete(fixture.manga.id)
+        assertNull(dao.updateIfUnchanged(newer, recovered))
+        assertNull(dao.find(fixture.manga.id))
+    }
+
+    @Test
+    fun missingChapterIdDoesNotKeepNewReleasesAtOneHundredPercent() = runBlocking {
+        val fixture = fixture()
+        fixture.release()
+        val dao = database.getHistoryDao()
+        val original = checkNotNull(dao.find(fixture.manga.id))
+        dao.update(original.copy(chapterId = 999, percent = 1f, chaptersCount = 25))
+        repeat(2) {
+            assertEquals(25f / 30f, recalculate(fixture.manga), 0.000001f)
+        }
+        val saved = checkNotNull(dao.find(fixture.manga.id))
+        assertEquals(25f / 30f, saved.percent, 0.000001f)
+        assertEquals(25L, history.getOne(fixture.manga)?.chapterId)
+    }
+
+    @Test
+    fun matchingChapterUnderANewIdKeepsTheOriginalCount() = runBlocking {
+        val fixture = fixture()
+        fixture.release()
+        val chapters = checkNotNull(fixture.manga.chapters)
+        val updated = fixture.manga.copy(
+            chapters = chapters.map { it.copy(id = it.id + 100) } +
+                chapters.last().copy(id = 131, number = 31f, url = "/next"),
+        )
+        val percent = withTimeout(30_000) { recalculate(updated) }
+        val saved = checkNotNull(database.getHistoryDao().find(updated.id))
+        assertEquals(130L, saved.chapterId)
+        assertEquals(30, saved.chaptersCount)
+        assertEquals((29f + 19f / 20f) / 31f, percent, 0.000001f)
     }
 
     @Test

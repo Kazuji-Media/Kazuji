@@ -146,6 +146,31 @@ jobs:
             -PversionCode=${{ steps.version.outputs.version_code }} \
             --no-build-cache --no-configuration-cache
 
+      - name: Verify stable APK before publishing
+        shell: bash
+        env:
+          EXPECTED_CODE: ${{ steps.version.outputs.version_code }}
+          EXPECTED_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          # The published APK must pass the same signer check as the installed application.
+          validator=app/src/main/kotlin/io/github/kazuji/core/os/AppValidator.kt
+          expected=$(sed -n 's/^[[:space:]]*private const val CERT_SHA256 = "\([0-9a-f]\{64\}\)"$/\1/p' "$validator")
+          actual=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          if [[ ! "$expected" =~ ^[0-9a-f]{64}$ || "$actual" != "$expected" ]]; then
+            echo "::error::The APK is not signed with the Kazuji stable certificate."
+            exit 1
+          fi
+          package=$("$tools/aapt" dump badging "$apk" | sed -n '1p')
+          if [[ "$package" != *"name='io.github.kazuji'"* || "$package" != *"versionCode='$EXPECTED_CODE'"* || "$package" != *"versionName='$EXPECTED_NAME'"* ]]; then
+            echo "::error::Unexpected application ID or version in $package"
+            exit 1
+          fi
+          echo "$package"
+          sha256sum "$apk"
+
       - name: Notify Discord - APK Build Complete
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_BUILD }}
@@ -161,6 +186,7 @@ jobs:
           name: Kazuji ${{ steps.version.outputs.version }}
           draft: false
           prerelease: false
+          fail_on_unmatched_files: true
           files: |
             app/build/outputs/apk/release/app-release.apk
         env:

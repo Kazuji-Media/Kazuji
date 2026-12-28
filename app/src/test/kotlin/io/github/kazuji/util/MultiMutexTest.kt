@@ -1,15 +1,13 @@
 package io.github.kazuji.util
 
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Ignore
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import io.github.kazuji.core.util.MultiMutex
 
@@ -21,42 +19,47 @@ class MultiMutexTest {
 		mutex.lock(1)
 		mutex.lock(2)
 		mutex.unlock(1)
-		assert(mutex.size == 1)
+		assertEquals(1, mutex.size)
 		mutex.unlock(2)
-		assert(mutex.isEmpty())
+		assertTrue(mutex.isEmpty())
 	}
 
 	@Test
-	@Ignore("Cannot delay in test")
 	fun doubleLock() = runTest {
 		val mutex = MultiMutex<Int>()
-		repeat(2) {
-			launch(Dispatchers.IO) {
-				mutex.lock(1)
+		val entered = CompletableDeferred<Unit>()
+		val release = CompletableDeferred<Unit>()
+		mutex.lock(1)
+		val second = launch(start = CoroutineStart.UNDISPATCHED) {
+			mutex.withLock(1) {
+				entered.complete(Unit)
+				release.await()
 			}
 		}
-		yield()
+		assertFalse(entered.isCompleted)
 		assertEquals(1, mutex.size)
 		mutex.unlock(1)
-		val tryLock = withTimeoutOrNull(1000) {
-			mutex.lock(1)
+		entered.await()
+		val third = launch(start = CoroutineStart.UNDISPATCHED) {
+			mutex.withLock(1) { assertTrue(release.isCompleted) }
 		}
-		assertNull(tryLock)
+		assertFalse(third.isCompleted)
+		release.complete(Unit)
+		second.join()
+		third.join()
+		assertTrue(mutex.isEmpty())
 	}
 
 	@Test
 	fun cancellation() = runTest {
 		val mutex = MultiMutex<Int>()
 		mutex.lock(1)
-		val job = launch {
-			try {
-				mutex.lock(1)
-			} finally {
-				mutex.unlock(1)
-			}
+		val job = launch(start = CoroutineStart.UNDISPATCHED) {
+			mutex.withLock(1) { error("A cancelled waiter must not enter the locked section") }
 		}
-		withTimeout(2000) {
-			job.cancelAndJoin()
-		}
+		job.cancelAndJoin()
+		assertEquals(1, mutex.size)
+		mutex.unlock(1)
+		assertTrue(mutex.isEmpty())
 	}
 }

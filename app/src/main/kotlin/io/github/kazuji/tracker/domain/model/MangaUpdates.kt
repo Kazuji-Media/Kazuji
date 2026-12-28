@@ -14,6 +14,8 @@ sealed interface MangaUpdates {
 		val branch: String?,
 		val newChapters: List<MangaChapter>,
 		val isValid: Boolean,
+		/** Compared with the chapter the previous check ended on: everything after it appeared since. */
+		val isAnchoredOnTrack: Boolean = false,
 	) : MangaUpdates {
 
 		fun isNotEmpty() = newChapters.isNotEmpty()
@@ -21,7 +23,7 @@ sealed interface MangaUpdates {
 		fun lastChapterDate(): Long {
 			val lastChapter = newChapters.lastOrNull()
 			return lastChapter?.uploadDate?.ifZero { System.currentTimeMillis() }
-				?: (manga.chapters?.lastOrNull()?.uploadDate ?: 0L)
+				?: (manga.chapters?.lastOrNull { it.branch == branch }?.uploadDate ?: 0L)
 		}
 	}
 

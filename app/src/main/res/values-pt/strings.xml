@@ -316,7 +316,7 @@
     <string name="other_cache">Outros cache</string>
     <string name="storage_usage">Armazenamento usado</string>
     <string name="available">Disponível</string>
-    <string name="memory_usage_pattern">%s - %s</string>
+    <string name="memory_usage_pattern">%1$s - %2$s</string>
     <string name="removed_from_favourites">Removido dos favoritos</string>
     <string name="options">Opções</string>
     <string name="not_found_404">Conteúdo não encontrado ou removido</string>
@@ -664,6 +664,8 @@
     <string name="scrobbler_auth_intro">Entre para configurar a integração com %s. Isso permitirá que você acompanhe o progresso e o status da sua leitura</string>
     <string name="unstable_feature">Característica instável</string>
     <string name="unstable_feature_summary">Esta função é experimental. Certifique-se de ter um backup para evitar perda de dados</string>
+    <string name="smart_resume_update_timeout">A verificação de novos capítulos demorou demasiado.</string>
+    <string name="content_type_book">Livro</string>
     <string name="content_type_novel">Romance</string>
     <string name="recently_added">Adicionado recentemente</string>
     <string name="added_long_ago">Adicionado há muito tempo</string>

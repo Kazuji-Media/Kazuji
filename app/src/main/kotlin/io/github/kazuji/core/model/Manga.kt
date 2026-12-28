@@ -124,6 +124,26 @@ fun Manga.getPreferredBranch(history: MangaHistory?): String? {
 	return groups.maxByOrNull { it.value.size }?.key
 }
 
+/**
+ * Finds [previous], a chapter of an earlier load of this list, again after the source gave it a new id.
+ *
+ * Some sources derive chapter ids from data that changes between two loads of the same chapter: a mirror host
+ * in the chapter link, a scanlation group name, a re-upload. The same chapter is the one with the same link in
+ * the same branch, else the only one with the same volume and number in that branch, else the only one with the
+ * same link. Returns null rather than a guess when that is ambiguous.
+ */
+fun List<MangaChapter>.findSameChapter(previous: MangaChapter): MangaChapter? {
+	val url = previous.url.takeIf { it.isNotBlank() }
+	if (url != null) {
+		singleOrNull { it.url == url && it.branch == previous.branch }?.let { return it }
+	}
+	singleOrNull {
+		it.branch == previous.branch && it.volume == previous.volume && it.number == previous.number &&
+			(previous.number > 0f || (!previous.title.isNullOrBlank() && it.title == previous.title))
+	}?.let { return it }
+	return if (url != null) singleOrNull { it.url == url } else null
+}
+
 val Manga.isLocal: Boolean
 	get() = source == LocalMangaSource
 

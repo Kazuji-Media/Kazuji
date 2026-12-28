@@ -44,8 +44,8 @@ android {
 		manifestPlaceholders.mangaSharePath = mangaSharePagePath
 		minSdk = 23
 		targetSdk = 36
-        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 90806
-        versionName project.hasProperty('versionName') ? project.property('versionName') : '9.8.6'
+        versionCode project.hasProperty('versionCode') ? project.property('versionCode').toInteger() : 90807
+        versionName project.hasProperty('versionName') ? project.property('versionName') : '9.8.7'
         generatedDensities = []
 		testInstrumentationRunner 'io.github.kazuji.HiltTestRunner'
 		ksp {
@@ -97,6 +97,7 @@ android {
 		}
 		nightly {
 			initWith release
+			matchingFallbacks = ['release']
 			applicationIdSuffix = '.nightly'
 			signingConfig signingConfigs.release
 			buildConfigField "String", "SENTRY_DSN", "\"${System.getenv('SENTRY_DSN') ?: ''}\""
@@ -172,7 +173,7 @@ dependencies {
 	def parsersVersion = libs.versions.parsers.get()
 	if (System.properties.containsKey('parsersVersionOverride')) {
 		// usage:
-		// -DparsersVersionOverride=$(curl -s https://api.github.com/repos/kotatsu-redo/kotatsu-parsers-redo/commits/master -H "Accept: application/vnd.github.sha" | cut -c -10)
+		// -DparsersVersionOverride=<full commit SHA from Kazuji-Media/kotatsu-parsers-redo>
 		parsersVersion = System.getProperty('parsersVersionOverride')
 	}
 	//noinspection UseTomlInstead
