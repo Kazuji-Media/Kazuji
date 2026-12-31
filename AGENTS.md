@@ -14,18 +14,28 @@
 ### Standard Builds
 
 ```bash
-# Debug build (recommended for development)
+# Debug build (disposable debug signing; applicationIdSuffix = .debug)
 ./gradlew assembleDebug
 # Output: app/build/outputs/apk/debug/app-debug.apk
 
-# Release build (requires signing setup)
+# Release build (uses signingConfigs.release env vars or interactive prompt)
 ./gradlew assembleRelease
 # Output: app/build/outputs/apk/release/app-release.apk
 
-# Nightly build (auto-generates version from date)
+# Nightly build (auto-generates version from date; applicationIdSuffix = .nightly)
 ./gradlew assembleNightly
 # Output: app/build/outputs/apk/nightly/app-nightly.apk
+
+# CI PR check command (.github/workflows/debug.yml)
+./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest :app:assembleDebug \
+  --stacktrace --no-build-cache --no-configuration-cache
 ```
+
+### Build Variants & Signing
+
+- **Signing env vars (`app/build.gradle`):** `release` and `nightly` read `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (prompting interactively if unset).
+- **Installable Dev signing (`.github/workflows/stable-dev.yml`):** passing `-PstableDevSigning=true` signs `debug` with `DEV_KEYSTORE_FILE`, `DEV_KEYSTORE_PASSWORD`, `DEV_KEY_ALIAS`, and `DEV_KEY_PASSWORD` (`io.github.kazuji.debug`).
+- **Parsers override:** pass `-DparsersVersionOverride=<full-commit-sha>` to test a specific commit of `Kazuji-Media/kotatsu-parsers-redo` instead of `gradle/libs.versions.toml` (`versions.parsers`).
 
 ### Lint & Verification
 
@@ -33,7 +43,7 @@
 # Run all checks (lint + tests)
 ./gradlew check
 
-# Lint only
+# Lint only (abortOnError true in app/build.gradle)
 ./gradlew lint
 
 # Lint specific variant
@@ -66,6 +76,11 @@
 ./gradlew connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.class=io.github.kazuji.core.db.MangaDatabaseTest#migrateAll
 ```
+
+### Local Proof vs Device Proof
+
+- **Local (JVM / host):** `./gradlew :app:testDebugUnitTest`, `./gradlew lint`, `./gradlew assembleDebug`, and `./gradlew assembleDebugAndroidTest` prove compilation, JVM unit logic (with `unitTests.includeAndroidResources true`), lint compliance, and APK packaging.
+- **Device / emulator:** `./gradlew connectedDebugAndroidTest` (via `io.github.kazuji.HiltTestRunner`) and real-device APK runs are required to prove Room migrations (`MangaDatabaseTest#migrateAll`), `AppValidator` package signature verification (`CERT_SHA256`), WorkManager jobs, WebView/Cloudflare flows, and UI behavior. Ephemeral PR debug APKs cannot upgrade `Kazuji Dev` (`stableDevSigning`) or `io.github.kazuji` release installs because their signing certificates differ.
 
 ### Clean & Rebuild
 
@@ -108,18 +123,20 @@ import androidx.appcompat.R as appcompatR
 
 ### Formatting & Indentation
 
-- **Indentation:** Tabs (converted to 4 spaces per `.editorconfig`)
+- **Source of truth:** `.editorconfig` and `gradle.properties` (`kotlin.code.style=official`)
+- **Indentation:** `.editorconfig` sets `indent_style = space`, `indent_size = 4`, `tab_width = 4` (many legacy files still use tabs; match the file being edited and follow `.editorconfig` for new code)
 - **Line length:** Max 120 characters (soft limit)
-- **Trailing commas:** Use in multiline parameter lists and collections
+- **Trailing commas:** Enabled for Kotlin (`ij_kotlin_allow_trailing_comma = true`, `ij_kotlin_allow_trailing_comma_on_call_site = true`)
 - **Expression bodies:** Prefer for single-expression functions
 - **Charset:** UTF-8
 - **End of line:** LF (Unix style)
 - **Final newline:** Required
 
-**EditorConfig Rules:**
+**EditorConfig Rules (`.editorconfig`):**
 ```
 indent_style = space
 indent_size = 4
+tab_width = 4
 max_line_length = 120
 insert_final_newline = true
 disabled_rules = no-wildcard-imports, no-unused-imports
@@ -184,7 +201,7 @@ val count = list.size
 ### Exception Patterns
 
 #### runCatchingCancellable
-**Always use** instead of standard `runCatching` to preserve `CancellationException`:
+**Always use** `org.koitharu.kotatsu.parsers.util.runCatchingCancellable` instead of standard `runCatching` to preserve `CancellationException`:
 
 ```kotlin
 runCatchingCancellable {
@@ -195,7 +212,7 @@ runCatchingCancellable {
 ```
 
 #### Debug Stack Traces
-Use `printStackTraceDebug()` extension — prints only in debug builds:
+Use `printStackTraceDebug()` extension (`app/src/debug/kotlin/io/github/kazuji/core/util/ext/Debug.kt`) — prints/logs in `debug` builds and compiles to no-op in `release` and `nightly`:
 
 ```kotlin
 } catch (e: IllegalStateException) {
@@ -218,12 +235,12 @@ try {
 ```
 
 #### ViewModel Error Handling
-Use base error flow pattern:
+Use `BaseViewModel` (`app/src/main/kotlin/io/github/kazuji/core/ui/BaseViewModel.kt`) and `MutableEventFlow` (`app/src/main/kotlin/io/github/kazuji/core/util/ext/EventFlow.kt`):
 
 ```kotlin
 val onError = MutableEventFlow<Throwable>()
 
-// Extension function for flow error handling
+// Extension function from BaseViewModel for flow error handling
 repository.observeData()
     .withErrorHandling()
     .stateIn(viewModelScope, SharingStarted.Lazily, defaultValue)
@@ -294,7 +311,7 @@ class TrackWorker @AssistedInject constructor(
 ```
 
 ### Custom Qualifiers
-Define in `Qualifiers.kt`:
+Define in `app/src/main/kotlin/io/github/kazuji/local/data/Qualifiers.kt`:
 
 ```kotlin
 @Qualifier
@@ -402,6 +419,8 @@ app/src/main/kotlin/io/github/kazuji/
 │   └── util/          # Extensions
 ```
 
+Also present: `app/src/main/kotlin/eu/kanade/tachiyomi/` (Mihon extension compatibility layer), Jetpack Compose (`buildFeatures.compose = true` in `app/build.gradle`), and design tokens in [DESIGN.md](./DESIGN.md).
+
 ### Main Features
 - `tracker/` — Manga tracking
 - `reader/` — Manga reader
@@ -413,6 +432,7 @@ app/src/main/kotlin/io/github/kazuji/
 - `bookmarks/` — Bookmarks
 - `scrobbling/` — External service integration
 - `settings/` — App configuration
+- Other feature packages: `alternatives/`, `backups/`, `browser/`, `details/`, `explore/`, `filter/`, `image/`, `list/`, `main/`, `mihon/`, `picker/`, `remotelist/`, `stats/`, `suggestions/`, `sync/`, `widget/`
 
 ---
 
@@ -429,6 +449,7 @@ app/src/
     ├── assets/              # Test data (JSON, backups)
     └── kotlin/io/github/kazuji/
         ├── HiltTestRunner.kt     # Custom runner
+        ├── Instrumentation.kt    # awaitForIdle() helper
         ├── SampleData.kt         # Test data loader
         └── *Test.kt
 ```
@@ -519,7 +540,7 @@ context.assets.open("kazuji_test.bak").use { input ->
 - Add unnecessary dependencies (APK size matters)
 - Create unnecessary object allocations in hot paths
 - Use nested flows when flat transformations suffice
-- Ignore memory leaks (LeakCanary is enabled in debug)
+- Ignore memory leaks (LeakCanary is enabled in `debug` and `nightly`, configurable in `app/src/debug/kotlin/io/github/kazuji/KazujiApp.kt`)
 
 ---
 
@@ -528,8 +549,8 @@ context.assets.open("kazuji_test.bak").use { input ->
 **From CONTRIBUTING.md:**
 1. **Assign issues** to yourself before working on them
 2. **Open discussion** for new features before implementation
-3. **Translations** currently carry forward the [Futon Weblate project](https://hosted.weblate.org/engage/futon/).
-4. **Manga sources** go in [Kotatsu-Redo parsers](https://github.com/Kotatsu-Redo/kotatsu-parsers-redo)
+3. **Translations** currently carry forward the [Futon Weblate project](https://hosted.weblate.org/engage/futon/) (`.weblate` points to `futon/strings`).
+4. **Manga sources:** Gradle (`app/build.gradle`, `gradle/libs.versions.toml`) and `.github/workflows/parser-nightly.yml` build against [Kazuji-Media/kotatsu-parsers-redo](https://github.com/Kazuji-Media/kotatsu-parsers-redo) (upstream docs in `CONTRIBUTING.md`/`README.md` still link `Kotatsu-Redo/kotatsu-parsers-redo`).
 5. **Do not modify** README or info files (except typos)
 6. **Avoid new dependencies** unless required
 
@@ -592,13 +613,27 @@ class MyWorker @AssistedInject constructor(
 
 ---
 
+## Blast Radius & Recovery
+
+- **Database & migrations (`app/src/main/kotlin/io/github/kazuji/core/db/`, `app/src/androidTest/assets/db/`):** Schema or migration defects affect persisted user libraries, history, and bookmarks on upgrade; verify migrations with `MangaDatabaseTest#migrateAll` (Room generates schemas under gitignored `app/schemas/` via `app/build.gradle`).
+- **Versioning & signing (`app/build.gradle`, `app/src/main/AndroidManifest.xml`, `AppValidator.kt`):** Release builds enforce matching `versionName`/`versionCode` against the `v*` tag (`.github/workflows/release.yml`), and `AppValidator` checks the release certificate SHA-256 (`CERT_SHA256`).
+- **Parsers dependency (`gradle/libs.versions.toml`):** Updating `versions.parsers` affects all built-in manga sources globally (`.github/workflows/parser-nightly.yml` commits verified parser SHAs to `main`).
+- **How to undo a real problem:**
+  - Revert a breaking commit via PR with `git revert <sha>`.
+  - For a parser regression from `parser-nightly.yml`, revert `gradle/libs.versions.toml` to the previous `versions.parsers` commit SHA (test locally first with `-DparsersVersionOverride=<full-sha>`).
+  - For a failed unpublished `v*` release, retry via `.github/workflows/release.yml` (`workflow_dispatch` with `tag`) once fixed; for an already-published release, bump `versionName`/`versionCode` in both `app/build.gradle` and `app/src/main/AndroidManifest.xml` and push a new `v*` tag rather than moving the published tag.
+
+---
+
 ## Resources
 
 - **Discord:** https://discord.gg/9sqBHXhwzz
-- **Parsers Repo:** https://github.com/Kotatsu-Redo/kotatsu-parsers-redo
+- **Parsers Repo (Gradle/CI):** https://github.com/Kazuji-Media/kotatsu-parsers-redo
 - **Original Kotatsu:** https://github.com/KotatsuApp/Kotatsu
 - **CI/CD Setup:** See [CI.md](./CI.md)
 - **Contributing:** See [CONTRIBUTING.md](./CONTRIBUTING.md)
+- **Design Tokens:** See [DESIGN.md](./DESIGN.md)
+- **Build & Dependencies:** See [app/build.gradle](./app/build.gradle) and [gradle/libs.versions.toml](./gradle/libs.versions.toml)
 
 ---
 
